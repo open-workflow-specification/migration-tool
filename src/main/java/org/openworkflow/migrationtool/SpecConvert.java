@@ -354,8 +354,8 @@ public class SpecConvert {
         String name = src.getId() != null ? src.getId() : "unnamed";
         log.info("name set to {}", name);
 
-        // version — carried over as-is
-        String version = src.getVersion() != null ? src.getVersion() : "0.0.1";
+        // version — carried over, normalised to the semver the 1.0 schema requires
+        String version = normaliseVersion(src.getVersion());
         log.info("version set to {}", version);
 
         Document document = new Document(dsl, namespace, name, version);
@@ -371,6 +371,37 @@ public class SpecConvert {
         }
 
         return document;
+    }
+
+    private static final java.util.regex.Pattern SEMVER = java.util.regex.Pattern.compile(
+            "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$");
+    private static final java.util.regex.Pattern PARTIAL_VERSION =
+            java.util.regex.Pattern.compile("^(0|[1-9]\\d*)(\\.(0|[1-9]\\d*))?$");
+
+    /**
+     * 0.8 allows free-form versions such as "1.0"; the 1.0 schema requires semver.
+     * "1" and "1.0" are padded to "1.0.0"; anything else that is not semver is replaced with
+     * "0.0.1" and reported, since it cannot be mapped faithfully.
+     */
+    static String normaliseVersion(String version) {
+        if (version == null) {
+            return "0.0.1";
+        }
+        String v = version.trim();
+        if (SEMVER.matcher(v).matches()) {
+            return v;
+        }
+        if (PARTIAL_VERSION.matcher(v).matches()) {
+            String padded = v.contains(".") ? v + ".0" : v + ".0.0";
+            ReportCollector.get().addIssue(Severity.INFO, Category.state_transformation,
+                    "version", "Version '" + v + "' is not semver; padded to '" + padded + "'.",
+                    v, padded, null);
+            return padded;
+        }
+        ReportCollector.get().addIssue(Severity.WARNING, Category.state_transformation,
+                "version", "Version '" + v + "' cannot be expressed as semver; replaced with '0.0.1'.",
+                v, "0.0.1", "Set document.version to the intended semantic version.");
+        return "0.0.1";
     }
 
     // -----------------------------------------------------------------------

@@ -71,11 +71,13 @@ public class util {
     }
 
     /**
-     * Extract the next-state name from a 0.8 transition
+     * Extract the next-state name from a 0.8 switch condition that may carry either a
+     * transition or an end marker. A transition wins; otherwise {@code end} maps to "end".
      */
-    protected static String transitionName(Transition t) {
-        if (t == null || t.getNextState() == null) return "TODO";
-        return t.getNextState();
+    protected static String transitionName(Transition t, io.serverlessworkflow.api.end.End end) {
+        if (t != null && t.getNextState() != null) return t.getNextState();
+        if (end != null) return "end";
+        return "TODO";
     }
 
     /**

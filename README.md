@@ -101,6 +101,16 @@ mvn package -Pnative
 ./target/ows-migrate <input-file> [-o <output-file>] [-f yaml|json] [-n <namespace>]
 ```
 
+### Tests
+
+```bash
+mvn test
+```
+
+The tests migrate the examples from the [0.8.x examples README](https://github.com/open-workflow-specification/specification/blob/0.8.x/examples/README.md) and check them against the [`main` branch examples](https://github.com/open-workflow-specification/specification/tree/main/examples). The example files are committed under `src/test/resources/examples/`, so running the tests needs no network access and no extra tooling.
+
+`scripts/fetch-examples.py` is a **contributor-only** helper for refreshing those example files from GitHub (requires Python 3 and PyYAML). It is not part of the build, is not shipped in the release binaries, and is not needed to build, test or run the tool.
+
 ---
 
 

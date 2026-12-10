@@ -103,7 +103,7 @@ public class Switch {
         // Default condition
         DefaultConditionDefinition def = state.getDefaultCondition();
         if (def != null) {
-            String nextState = util.transitionName(def.getTransition());
+            String nextState = util.transitionName(def.getTransition(), def.getEnd());
             switchItems.add(new SwitchItem("default",
                     new SwitchCase()
                             .withThen(new FlowDirective().withString(nextState))));
@@ -160,7 +160,7 @@ public class Switch {
             for (DataCondition cond : state.getDataConditions()) {
                 String caseName      = cond.getName() != null ? util.toIdentifier(cond.getName()) : "case";
                 String rawExpression = cond.getCondition() != null ? cond.getCondition() : "TODO";
-                String nextState     = util.transitionName(cond.getTransition());
+                String nextState     = util.transitionName(cond.getTransition(), cond.getEnd());
 
                 String strippedExpression = util.stripExpressionWrapper(rawExpression);
                 switchItems.add(new SwitchItem(caseName,
@@ -173,7 +173,7 @@ public class Switch {
         // Default condition
         DefaultConditionDefinition def = state.getDefaultCondition();
         if (def != null) {
-            String nextState = util.transitionName(def.getTransition());
+            String nextState = util.transitionName(def.getTransition(), def.getEnd());
             switchItems.add(new SwitchItem("default",
                     new SwitchCase()
                             .withThen(new FlowDirective().withString(nextState))));
