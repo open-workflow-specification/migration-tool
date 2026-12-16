@@ -7,7 +7,11 @@ import org.openworkflow.migrationtool.report.ReportCollector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
+import org.openworkflow.migrationtool.SpecConvert;
 
 // 0.8
 import io.serverlessworkflow.api.actions.Action;
@@ -16,6 +20,24 @@ import io.serverlessworkflow.api.states.DefaultState;
 import io.serverlessworkflow.api.transitions.Transition;
 
 // 1.0
+import io.serverlessworkflow.api.types.AnyEventConsumptionStrategy;
+import io.serverlessworkflow.api.types.DoTask;
+import io.serverlessworkflow.api.types.EmitEventDefinition;
+import io.serverlessworkflow.api.types.EmitTask;
+import io.serverlessworkflow.api.types.EmitTaskConfiguration;
+import io.serverlessworkflow.api.types.EventData;
+import io.serverlessworkflow.api.types.EventFilter;
+import io.serverlessworkflow.api.types.EventProperties;
+import io.serverlessworkflow.api.types.ListenTask;
+import io.serverlessworkflow.api.types.ListenTaskConfiguration;
+import io.serverlessworkflow.api.types.ListenTo;
+import io.serverlessworkflow.api.types.RunTask;
+import io.serverlessworkflow.api.types.RunTaskConfigurationUnion;
+import io.serverlessworkflow.api.types.RunWorkflow;
+import io.serverlessworkflow.api.types.SubflowConfiguration;
+import io.serverlessworkflow.api.types.TaskTimeout;
+import io.serverlessworkflow.api.types.Timeout;
+import io.serverlessworkflow.api.types.TimeoutAfter;
 import io.serverlessworkflow.api.types.CallFunction;
 import io.serverlessworkflow.api.types.CallTask;
 import io.serverlessworkflow.api.types.FlowDirective;
@@ -37,7 +59,14 @@ public class util {
      * A functionRef action becomes a CallFunction task keyed by the function's refName.
      * Arguments (JsonNode object) are copied as additional properties on FunctionArguments.
      */
-    protected static TaskItem convertAction(Action action) {
+    protected static TaskItem convertAction(Action action, String namespace,
+            Map<String, String> eventTypeByName) {
+        if (action.getSubFlowRef() != null) {
+            return convertSubFlow(action, namespace);
+        }
+        if (action.getEventRef() != null) {
+            return convertEventRef(action, eventTypeByName);
+        }
         if (action.getFunctionRef() != null) {
             String refName = action.getFunctionRef().getRefName() != null
                     ? action.getFunctionRef().getRefName() : "function";
@@ -58,16 +87,112 @@ public class util {
 
         // Fallback: unsupported action type — emit a set task with a warning marker
         String actionName = action.getName() != null ? action.getName() : "unknown";
-        log.warn("Action has no functionRef; emitting placeholder set task.");
+        log.warn("Action has no functionRef, eventRef or subFlowRef; emitting placeholder set task.");
         ReportCollector.get().addIssue(Severity.WARNING, Category.unsupported_feature,
                 "action(" + actionName + ")",
-                "Action has no functionRef; a placeholder set task was emitted.",
-                null, null, "Replace the placeholder set task with the correct 1.0 call task.");
+                "Action has no functionRef, eventRef or subFlowRef; a placeholder set task was emitted.",
+                null, null, "Replace the placeholder set task with the correct 1.0 task.");
         SetTaskConfiguration cfg = new SetTaskConfiguration();
         cfg.setAdditionalProperty("_warning", "unsupported action type");
         SetTask setTask = new SetTask().withSet(new Set().withSetTaskConfiguration(cfg));
         String taskName = action.getName() != null ? action.getName() : "unsupportedAction";
         return new TaskItem(taskName, new Task().withSetTask(setTask));
+    }
+
+    /**
+     * 0.8 subFlowRef → 1.0 {@code run: workflow}.
+     *
+     * name ← workflowId, namespace ← the migration namespace, version ← the 0.8 version
+     * (normalised to semver; "0.0.1" when absent, which is what the migrated workflow itself gets
+     * and the SDK default, since the 1.0 runtime matches the sub-workflow id exactly), await ← invoke is sync (the 0.8 default).
+     * onParentComplete has no 1.0 equivalent and is reported when it can matter (async calls).
+     */
+    private static TaskItem convertSubFlow(Action action, String namespace) {
+        io.serverlessworkflow.api.functions.SubFlowRef ref = action.getSubFlowRef();
+        String workflowId = ref.getWorkflowId() != null ? ref.getWorkflowId() : "subflow";
+        String taskName = action.getName() != null ? action.getName() : workflowId;
+        String location = "action(" + taskName + ").subFlowRef";
+
+        String version = SpecConvert.normaliseVersion(null);
+        if (ref.getVersion() != null && !ref.getVersion().isBlank()) {
+            version = SpecConvert.normaliseVersion(ref.getVersion());
+        } else {
+            ReportCollector.get().addIssue(Severity.INFO, Category.state_transformation, location,
+                    "subFlowRef has no version; run.workflow.version was set to the default '0.0.1'.",
+                    null, version,
+                    "The sub-workflow must be registered with the target runtime under this namespace and name.");
+        }
+
+        boolean async = ref.getInvoke() == io.serverlessworkflow.api.functions.SubFlowRef.Invoke.ASYNC;
+        if (async) {
+            ReportCollector.get().addIssue(Severity.INFO, Category.unsupported_feature, location,
+                    "onParentComplete ("
+                            + (ref.getOnParentComplete() != null ? ref.getOnParentComplete().value() : "terminate")
+                            + ") has no 1.0 equivalent; the async sub-workflow run was emitted with await: false.",
+                    null, null, "Verify the parent-completion behaviour of the sub-workflow.");
+        }
+
+        RunWorkflow runWorkflow = new RunWorkflow().withWorkflow(new SubflowConfiguration()
+                .withNamespace(namespace)
+                .withName(workflowId)
+                .withVersion(version));
+        runWorkflow.withAwait(!async);
+        RunTask runTask = new RunTask().withRun(new RunTaskConfigurationUnion().withRunWorkflow(runWorkflow));
+        return new TaskItem(taskName, new Task().withRunTask(runTask));
+    }
+
+    /**
+     * 0.8 action eventRef → 1.0 {@code emit} of the trigger event. When the action waits for a
+     * result event (invoke sync, the default, and a resultEventRef is given) the emit is followed
+     * by a {@code listen} for that event, with resultEventTimeout as the listen timeout; the pair
+     * is wrapped in a do task named after the action.
+     */
+    private static TaskItem convertEventRef(Action action, Map<String, String> eventTypeByName) {
+        io.serverlessworkflow.api.events.EventRef ref = action.getEventRef();
+        String triggerRef = ref.getTriggerEventRef() != null ? ref.getTriggerEventRef() : "event";
+        String taskName = action.getName() != null ? action.getName() : triggerRef;
+        String location = "action(" + taskName + ").eventRef";
+
+        EventProperties props = new EventProperties()
+                .withType(eventTypeByName.getOrDefault(triggerRef, triggerRef));
+        JsonNode data = ref.getData();
+        if (data != null && !data.isNull()) {
+            props.withData(data.isTextual()
+                    ? new EventData().withRuntimeExpression(data.asText())
+                    : new EventData().withObject(data));
+        }
+        if (ref.getContextAttributes() != null) {
+            ref.getContextAttributes().forEach(props::withAdditionalProperty);
+        }
+        EmitTask emitTask = new EmitTask().withEmit(new EmitTaskConfiguration()
+                .withEvent(new EmitEventDefinition().withWith(props)));
+        TaskItem emitItem = new TaskItem(taskName, new Task().withEmitTask(emitTask));
+
+        boolean async = ref.getInvoke() == io.serverlessworkflow.api.events.EventRef.Invoke.ASYNC;
+        String resultRef = ref.getResultEventRef();
+        if (async || resultRef == null) {
+            return emitItem;
+        }
+
+        ListenTask listenTask = new ListenTask().withListen(new ListenTaskConfiguration().withTo(
+                new ListenTo().withAnyEventConsumptionStrategy(new AnyEventConsumptionStrategy()
+                        .withAny(Collections.singletonList(new EventFilter().withWith(
+                                new EventProperties().withType(eventTypeByName.getOrDefault(resultRef, resultRef))))))));
+        if (ref.getResultEventTimeout() != null) {
+            try {
+                listenTask.withTimeout(new TaskTimeout().withTaskTimeoutDefinition(new Timeout()
+                        .withAfter(new TimeoutAfter().withDurationInline(
+                                Sleep.parseDuration(ref.getResultEventTimeout())))));
+            } catch (IllegalArgumentException e) {
+                ReportCollector.get().addIssue(Severity.WARNING, Category.unsupported_feature, location,
+                        "resultEventTimeout '" + ref.getResultEventTimeout() + "' is not a valid ISO 8601 duration; no timeout was set.",
+                        ref.getResultEventTimeout(), null, "Add a timeout to the listen task if one is required.");
+            }
+        }
+        List<TaskItem> steps = new ArrayList<>();
+        steps.add(new TaskItem(taskName + "Emit", emitItem.getTask()));
+        steps.add(new TaskItem(taskName + "Result", new Task().withListenTask(listenTask)));
+        return new TaskItem(taskName, new Task().withDoTask(new DoTask().withDo(steps)));
     }
 
     /**

@@ -27,25 +27,11 @@ final class KnownIssues {
     static final String SDK_READS_V10 = "SDK reads 1.0 example";
     static final String VALIDATOR_ACCEPTS_V10 = "OutputValidator accepts 1.0 example";
 
-    private static final String SUBFLOW_ACTION =
-            "Actions with `subFlowRef`/`eventRef` have no functionRef; util emits a placeholder "
-                    + "`set: {_warning: ...}` task instead of a `run: workflow` / emit+listen.";
     private static final String UPSTREAM_PT2W =
             "UPSTREAM EXAMPLE BUG: the 0.8 README uses duration `PT2W`, which is not valid "
                     + "ISO-8601 (should be `P2W`). The tool correctly rejects it and reports an error.";
 
     private static final Map<String, Map<String, String>> V08 = Map.of(
-            NO_PLACEHOLDERS,
-            Map.ofEntries(
-                    Map.entry("applicant-request-decision-example.yaml", SUBFLOW_ACTION),
-                    Map.entry("async-subflow-invocation-example.yaml", SUBFLOW_ACTION),
-                    Map.entry("car-vitals-checks-1.yaml", SUBFLOW_ACTION),
-                    Map.entry("event-based-service-invocation.yaml", SUBFLOW_ACTION),
-                    Map.entry("event-based-transitions-example.json", SUBFLOW_ACTION),
-                    Map.entry("online-food-ordering-1.yaml", SUBFLOW_ACTION),
-                    Map.entry("parallel-execution-example.yaml", SUBFLOW_ACTION),
-                    Map.entry("perform-customer-credit-check-example.yaml", SUBFLOW_ACTION),
-                    Map.entry("provision-orders-example.yaml", SUBFLOW_ACTION)),
             STATE_COUNT,
             Map.of("book-lending.yaml", UPSTREAM_PT2W),
             TRANSITIONS,

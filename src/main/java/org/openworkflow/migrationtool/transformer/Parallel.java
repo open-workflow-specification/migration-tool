@@ -2,6 +2,7 @@ package org.openworkflow.migrationtool.transformer;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 // 0.8
 import io.serverlessworkflow.api.actions.Action;
@@ -24,11 +25,13 @@ public class Parallel {
      *   allOf   → compete: false  (all branches must finish)
      *   atLeast → compete: true   (first N to complete wins; 1.0 models this as compete)
      */
-    public static TaskItem handleParallel(String name, ParallelState state) {
-        return handleParallelFunction(name, state);
+    public static TaskItem handleParallel(String name, ParallelState state, String namespace,
+            Map<String, String> eventTypeByName) {
+        return handleParallelFunction(name, state, namespace, eventTypeByName);
     }
 
-    protected static TaskItem handleParallelFunction(String name, ParallelState state) {
+    protected static TaskItem handleParallelFunction(String name, ParallelState state, String namespace,
+            Map<String, String> eventTypeByName) {
         // compete: true when only a subset needs to complete (atLeast)
         boolean compete = state.getCompletionType() == ParallelState.CompletionType.AT_LEAST;
 
@@ -41,7 +44,7 @@ public class Parallel {
 
                 if (branch.getActions() != null) {
                     for (Action action : branch.getActions()) {
-                        actionItems.add(util.convertAction(action));
+                        actionItems.add(util.convertAction(action, namespace, eventTypeByName));
                     }
                 }
 

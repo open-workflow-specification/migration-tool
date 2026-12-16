@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 // 0.8
 import io.serverlessworkflow.api.actions.Action;
@@ -32,11 +33,13 @@ public class ForEach {
      *
      * outputCollection and batchSize have no direct 1.0 equivalents and are logged as warnings.
      */
-    public static TaskItem handleForEach(String name, ForEachState state) {
-        return handleForEachFunction(name, state);
+    public static TaskItem handleForEach(String name, ForEachState state, String namespace,
+            Map<String, String> eventTypeByName) {
+        return handleForEachFunction(name, state, namespace, eventTypeByName);
     }
 
-    protected static TaskItem handleForEachFunction(String name, ForEachState state) {
+    protected static TaskItem handleForEachFunction(String name, ForEachState state, String namespace,
+            Map<String, String> eventTypeByName) {
         String in = state.getInputCollection() != null ? state.getInputCollection() : "${ .[] }";
         String each = state.getIterationParam() != null ? state.getIterationParam() : "item";
 
@@ -66,7 +69,7 @@ public class ForEach {
 
         List<TaskItem> doItems = new ArrayList<>();
         for (Action action : actions) {
-            doItems.add(util.convertAction(action));
+            doItems.add(util.convertAction(action, namespace, eventTypeByName));
         }
 
         ForTaskConfiguration forCfg = new ForTaskConfiguration()

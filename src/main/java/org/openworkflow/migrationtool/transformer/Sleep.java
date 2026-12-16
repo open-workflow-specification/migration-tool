@@ -52,7 +52,11 @@ public class Sleep {
     private static WaitTask buildWaitTask(SleepState state) {
         String iso8601Duration = state.getDuration();
         if (iso8601Duration == null) iso8601Duration = "PT0S";
+        return new WaitTask().withWait(new TimeoutAfter().withDurationInline(parseDuration(iso8601Duration)));
+    }
 
+    /** Parse an ISO 8601 duration into a 1.0 DurationInline; throws IllegalArgumentException if invalid. */
+    static DurationInline parseDuration(String iso8601Duration) {
         Pattern pattern = Pattern.compile(
             "P(?=\\d+[YMD]|T\\d+[HMS])(?:(\\d+)Y)?(?:(\\d+)M)?(?:(\\d+)D)?(?:T(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?)?"
         );
@@ -72,12 +76,10 @@ public class Sleep {
         // DurationInline has no year/month fields — fold into days (approximate)
         int totalDays = days + years * 365 + months * 30;
 
-        DurationInline dur = new DurationInline()
+        return new DurationInline()
                 .withDays(totalDays)
                 .withHours(hours)
                 .withMinutes(minutes)
                 .withSeconds(seconds);
-
-        return new WaitTask().withWait(new TimeoutAfter().withDurationInline(dur));
     }
 }

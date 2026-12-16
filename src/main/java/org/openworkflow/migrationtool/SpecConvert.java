@@ -11,6 +11,7 @@ import org.openworkflow.migrationtool.validator.OutputValidator;
 import org.openworkflow.migrationtool.validator.ValidationResult;
 import org.openworkflow.migrationtool.transformer.Callback;
 import org.openworkflow.migrationtool.transformer.Event;
+import org.openworkflow.migrationtool.transformer.FunctionDefs;
 import org.openworkflow.migrationtool.transformer.ForEach;
 import org.openworkflow.migrationtool.transformer.Inject;
 import org.openworkflow.migrationtool.transformer.Operation;
@@ -321,7 +322,25 @@ public class SpecConvert {
     public static io.serverlessworkflow.api.Workflow read(Path path) throws IOException {
         ObjectMapper mapper = util.isYaml(path) ? new YamlObjectMapper() : new JsonObjectMapper();
         mapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
-        return mapper.readValue(path.toFile(), io.serverlessworkflow.api.Workflow.class);
+        io.serverlessworkflow.api.Workflow wf = mapper.readValue(path.toFile(), io.serverlessworkflow.api.Workflow.class);
+        restoreExternalFunctionsReference(mapper.readTree(path.toFile()), wf);
+        return wf;
+    }
+
+    /**
+     * When {@code functions} is a string (an external file/URI), the 0.8 SDK tries to load it from
+     * the classpath, fails, and keeps neither the string nor any definitions. Put the reference
+     * back so the migration can report it instead of silently dropping the functions.
+     */
+    private static void restoreExternalFunctionsReference(JsonNode raw, io.serverlessworkflow.api.Workflow wf) {
+        JsonNode functions = raw.get("functions");
+        if (functions == null || !functions.isTextual()) {
+            return;
+        }
+        if (wf.getFunctions() == null) {
+            wf.setFunctions(new io.serverlessworkflow.api.workflow.Functions());
+        }
+        wf.getFunctions().setRefValue(functions.asText());
     }
 
     /**
@@ -331,8 +350,11 @@ public class SpecConvert {
             io.serverlessworkflow.api.Workflow src, String namespace) {
 
         Document document = buildDocument(src, namespace);
-        List<TaskItem> doList = buildDo(src);
-        return new io.serverlessworkflow.api.types.Workflow(document, doList);
+        List<TaskItem> doList = buildDo(src, namespace);
+        io.serverlessworkflow.api.types.Workflow wf10 =
+                new io.serverlessworkflow.api.types.Workflow(document, doList);
+        wf10.setUse(FunctionDefs.build(src));
+        return wf10;
     }
 
     // ---------------------------------------------------------------
@@ -383,7 +405,7 @@ public class SpecConvert {
      * "1" and "1.0" are padded to "1.0.0"; anything else that is not semver is replaced with
      * "0.0.1" and reported, since it cannot be mapped faithfully.
      */
-    static String normaliseVersion(String version) {
+    public static String normaliseVersion(String version) {
         if (version == null) {
             return "0.0.1";
         }
@@ -422,7 +444,7 @@ public class SpecConvert {
      *   forEach   - for             (inputCollection + iterationParam + actions)
      *   callback  - do[call+listen+switch]  (action → listen → conditional route)
      */
-    private static List<TaskItem> buildDo(io.serverlessworkflow.api.Workflow src) {
+    private static List<TaskItem> buildDo(io.serverlessworkflow.api.Workflow src, String namespace) {
         List<TaskItem> items = new ArrayList<>();
 
         if (src.getStates() == null) {
@@ -446,19 +468,19 @@ public class SpecConvert {
                 items.add(Switch.handleSwitch(stateName, (SwitchState) state, eventTypeByName));
 
             } else if (state instanceof ParallelState) {
-                items.add(Parallel.handleParallel(stateName, (ParallelState) state));
+                items.add(Parallel.handleParallel(stateName, (ParallelState) state, namespace, eventTypeByName));
 
             } else if (state instanceof OperationState) {
-                items.add(Operation.handleOperation(stateName, (OperationState) state));
+                items.add(Operation.handleOperation(stateName, (OperationState) state, namespace, eventTypeByName));
 
             } else if (state instanceof EventState) {
-                items.add(Event.handleEvent(stateName, (EventState) state, eventTypeByName));
+                items.add(Event.handleEvent(stateName, (EventState) state, eventTypeByName, namespace));
 
             } else if (state instanceof ForEachState) {
-                items.add(ForEach.handleForEach(stateName, (ForEachState) state));
+                items.add(ForEach.handleForEach(stateName, (ForEachState) state, namespace, eventTypeByName));
 
             } else if (state instanceof CallbackState) {
-                items.add(Callback.handleCallback(stateName, (CallbackState) state, eventTypeByName));
+                items.add(Callback.handleCallback(stateName, (CallbackState) state, eventTypeByName, namespace));
 
             } else {
                 log.warn("Unsupported state type for state '{}' ({}); skipping.",

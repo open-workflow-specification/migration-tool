@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 // 0.8
 import io.serverlessworkflow.api.actions.Action;
@@ -32,11 +33,13 @@ public class Operation {
      * Each action's functionRef becomes a call task:
      *   { "<refName>": { call: "<refName>", with: { <arguments> } } }
      */
-    public static TaskItem handleOperation(String name, OperationState state) {
-        return handleOperationFunction(name, state);
+    public static TaskItem handleOperation(String name, OperationState state, String namespace,
+            Map<String, String> eventTypeByName) {
+        return handleOperationFunction(name, state, namespace, eventTypeByName);
     }
 
-    protected static TaskItem handleOperationFunction(String name, OperationState state) {
+    protected static TaskItem handleOperationFunction(String name, OperationState state, String namespace,
+            Map<String, String> eventTypeByName) {
         List<Action> actions = state.getActions() != null ? state.getActions() : Collections.emptyList();
 
         boolean parallel = state.getActionMode() == OperationState.ActionMode.PARALLEL;
@@ -49,7 +52,7 @@ public class Operation {
             // parallel → fork task; each action becomes its own branch
             List<TaskItem> branchItems = new ArrayList<>();
             for (Action action : actions) {
-                TaskItem actionItem = util.convertAction(action);
+                TaskItem actionItem = util.convertAction(action, namespace, eventTypeByName);
                 DoTask doTask =
                         new DoTask()
                                 .withDo(Collections.singletonList(actionItem));
@@ -69,7 +72,7 @@ public class Operation {
         // sequential → do task containing each action as a call task in order
         List<TaskItem> actionItems = new ArrayList<>();
         for (Action action : actions) {
-            actionItems.add(util.convertAction(action));
+            actionItems.add(util.convertAction(action, namespace, eventTypeByName));
         }
         DoTask doTask =
                 new DoTask().withDo(actionItems);

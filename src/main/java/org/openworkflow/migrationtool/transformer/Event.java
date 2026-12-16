@@ -60,14 +60,16 @@ public class Event {
     public static TaskItem handleEvent(
             String name,
             EventState state,
-            Map<String, String> eventTypeByName) {
-        return handleEventFunction(name, state, eventTypeByName);
+            Map<String, String> eventTypeByName,
+            String namespace) {
+        return handleEventFunction(name, state, eventTypeByName, namespace);
     }
 
     protected static TaskItem handleEventFunction(
             String name,
             EventState state,
-            Map<String, String> eventTypeByName) {
+            Map<String, String> eventTypeByName,
+            String namespace) {
 
         List<EventFilter> filters = new ArrayList<>();
         // Each onEvents entry → one DoTask in the foreach body (if it has actions)
@@ -96,7 +98,7 @@ public class Event {
                 // Build the action task items for this onEvents entry
                 List<TaskItem> actionItems = new ArrayList<>();
                 for (Action action : actions) {
-                    actionItems.add(util.convertAction(action));
+                    actionItems.add(util.convertAction(action, namespace, eventTypeByName));
                 }
 
                 // Determine the key name for this group from the first eventRef (or a fallback)

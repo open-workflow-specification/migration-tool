@@ -91,4 +91,202 @@ class ConversionRegressionTest {
         assertEquals(0, r.validationErrors());
         assertEquals("1.0.0", r.tree().path("document").path("version").asText());
     }
+
+    // ---- 0.8 `functions` -> 1.0 `use.functions` ------------------------------------------------
+
+    private static Path writeWorkflow(Path dir, String functionsBlock) throws IOException {
+        Path in = dir.resolve("fn.yaml");
+        Files.writeString(in, """
+                id: fn
+                version: '1.0'
+                specVersion: '0.8'
+                name: Fn
+                start: Run
+                %s
+                states:
+                - name: Run
+                  type: operation
+                  actions:
+                  - functionRef: { refName: Get status, arguments: { id: "${ .id }" } }
+                  end: true
+                """.formatted(functionsBlock));
+        return in;
+    }
+
+    @Test
+    void restFunctionBecomesOpenApiCallInUseFunctions(@TempDir Path dir) throws IOException {
+        Path in = writeWorkflow(dir, """
+                functions:
+                - name: Get status
+                  operation: http://api.example.org/books.json#getStatus
+                """);
+
+        ExampleMigrator.Result r = ExampleMigrator.migrate(in, "default");
+
+        JsonNode fn = r.tree().path("use").path("functions").path("Get status");
+        assertEquals("openapi", fn.path("call").asText());
+        assertEquals("getStatus", fn.path("with").path("operationId").asText());
+        assertEquals("http://api.example.org/books.json",
+                fn.path("with").path("document").path("endpoint").asText());
+        // the action's call keeps the name, which now resolves against use.functions
+        assertEquals("Get status",
+                r.tree().path("do").get(0).path("Run").path("do").get(0).path("Get status").path("call").asText());
+        assertEquals(0, r.reportErrors());
+    }
+
+    @Test
+    void functionTypesWithNoStaticEquivalentAreReportedNotEmitted(@TempDir Path dir) throws IOException {
+        Path in = writeWorkflow(dir, """
+                functions:
+                - name: Get status
+                  type: expression
+                  operation: ".a + 1"
+                - name: Other
+                  type: asyncapi
+                  operation: banking.yaml#send
+                """);
+
+        ExampleMigrator.Result r = ExampleMigrator.migrate(in, "default");
+
+        assertTrue(r.tree().path("use").isMissingNode(), "nothing migratable, so no `use` block");
+        assertEquals(2, r.report().issues.stream()
+                .filter(i -> "functions[Get status]".equals(i.sourceLocation)
+                        || "functions[Other]".equals(i.sourceLocation))
+                .count());
+    }
+
+    @Test
+    void malformedFunctionOperationIsReported(@TempDir Path dir) throws IOException {
+        Path in = writeWorkflow(dir, """
+                functions:
+                - name: Get status
+                  operation: no-fragment-here
+                """);
+
+        ExampleMigrator.Result r = ExampleMigrator.migrate(in, "default");
+
+        assertTrue(r.tree().path("use").isMissingNode());
+        assertEquals(1, r.report().summary.statistics.warningsCount);
+    }
+
+    @Test
+    void externalFunctionsReferenceIsReported(@TempDir Path dir) throws IOException {
+        Path in = writeWorkflow(dir, "functions: file://functions.json");
+
+        ExampleMigrator.Result r = ExampleMigrator.migrate(in, "default");
+
+        assertTrue(r.tree().path("use").isMissingNode());
+        assertEquals(1, r.report().summary.statistics.warningsCount);
+    }
+
+    @Test
+    void noFunctionsMeansNoUseBlock(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeWorkflow(dir, ""), "default");
+
+        assertTrue(r.tree().path("use").isMissingNode());
+    }
+
+    // ---- action subFlowRef / eventRef -> run: workflow / emit(+listen) ---------------------------
+
+    private static Path writeActions(Path dir, String actions) throws IOException {
+        Path in = dir.resolve("actions.yaml");
+        Files.writeString(in, """
+                id: actions
+                version: '1.0'
+                specVersion: '0.8'
+                name: Actions
+                start: Run
+                events:
+                - name: ReqEvent
+                  type: org.example.request
+                  source: /a
+                - name: ResEvent
+                  type: org.example.response
+                  source: /b
+                states:
+                - name: Run
+                  type: operation
+                  actions:
+                %s
+                  end: true
+                """.formatted(actions.indent(2).stripTrailing()));
+        return in;
+    }
+
+    private static JsonNode actionTasks(ExampleMigrator.Result r) {
+        return r.tree().path("do").get(0).path("Run").path("do");
+    }
+
+    @Test
+    void subFlowRefObjectBecomesRunWorkflow(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeActions(dir, """
+                - subFlowRef: { workflowId: child, version: '2.0', invoke: sync }
+                """), "myns");
+
+        JsonNode wf = actionTasks(r).get(0).path("child").path("run").path("workflow");
+        assertEquals("myns", wf.path("namespace").asText());
+        assertEquals("child", wf.path("name").asText());
+        assertEquals("2.0.0", wf.path("version").asText());
+        assertTrue(actionTasks(r).get(0).path("child").path("run").path("await").asBoolean());
+        assertFalse(r.yaml().contains("_warning"), r.yaml());
+        assertEquals(0, r.validationErrors());
+        assertEquals(0, r.reportErrors());
+    }
+
+    @Test
+    void bareStringSubFlowRefDefaultsToSyncAndDefaultVersion(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeActions(dir, """
+                - subFlowRef: child
+                """), "default");
+
+        JsonNode run = actionTasks(r).get(0).path("child").path("run");
+        assertEquals("0.0.1", run.path("workflow").path("version").asText());
+        assertTrue(run.path("await").asBoolean());
+        assertEquals(0, r.validationErrors());
+    }
+
+    @Test
+    void asyncSubFlowRefDoesNotAwaitAndReportsOnParentComplete(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeActions(dir, """
+                - subFlowRef: { workflowId: child, version: '1.0.0', invoke: async, onParentComplete: continue }
+                """), "default");
+
+        assertFalse(actionTasks(r).get(0).path("child").path("run").path("await").asBoolean());
+        assertTrue(r.report().issues.stream().anyMatch(i -> i.message.contains("onParentComplete")));
+    }
+
+    @Test
+    void eventRefWithResultBecomesEmitThenListenWithTimeout(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeActions(dir, """
+                - name: Ask
+                  eventRef:
+                    triggerEventRef: ReqEvent
+                    resultEventRef: ResEvent
+                    resultEventTimeout: PT30S
+                    data: { id: 1 }
+                """), "default");
+
+        JsonNode ask = actionTasks(r).get(0).path("Ask").path("do");
+        JsonNode emit = ask.get(0).path("AskEmit").path("emit").path("event").path("with");
+        assertEquals("org.example.request", emit.path("type").asText());
+        assertEquals(1, emit.path("data").path("id").asInt());
+        JsonNode listen = ask.get(1).path("AskResult");
+        assertEquals("org.example.response",
+                listen.path("listen").path("to").path("any").get(0).path("with").path("type").asText());
+        assertEquals(30, listen.path("timeout").path("after").path("seconds").asInt());
+        assertFalse(r.yaml().contains("_warning"), r.yaml());
+        assertEquals(0, r.validationErrors());
+        assertEquals(0, r.reportErrors());
+    }
+
+    @Test
+    void asyncEventRefIsAJustAnEmit(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeActions(dir, """
+                - eventRef: { triggerEventRef: ReqEvent, resultEventRef: ResEvent, invoke: async }
+                """), "default");
+
+        JsonNode task = actionTasks(r).get(0).path("ReqEvent");
+        assertEquals("org.example.request", task.path("emit").path("event").path("with").path("type").asText());
+        assertEquals(1, actionTasks(r).size());
+    }
 }

@@ -69,7 +69,7 @@ public class OutputValidator {
 
     // Known 1.0 task types that are produced by the translator
     private static final List<String> TASK_TYPES =
-            List.of("set", "wait", "switch", "call", "for", "fork", "listen", "do");
+            List.of("set", "wait", "switch", "call", "for", "fork", "listen", "do", "run", "emit");
 
     /**
      * Validate a converted 1.0 workflow document tree.
@@ -201,6 +201,8 @@ public class OutputValidator {
             case "fork"   -> validateForkTask(body, path, results);
             case "listen" -> validateListenTask(body, path, results);
             case "do"     -> validateDoTask(body, path, results);
+            case "run"    -> validateRunTask(body, path, results);
+            case "emit"   -> validateEmitTask(body, path, results);
         }
     }
 
@@ -367,6 +369,41 @@ public class OutputValidator {
         if (with != null && !with.isMissingNode() && !with.isObject()) {
             error(results, path + ".with", "wrong_type",
                     "'with' must be an object containing the function arguments.");
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // run task  (← subFlowRef action)
+    // ------------------------------------------------------------------
+
+    private void validateRunTask(JsonNode body, String path, List<ValidationResult> results) {
+        JsonNode run = body.path("run");
+        if (!run.isObject()) {
+            error(results, path + ".run", "wrong_type", "'run' must be an object.");
+            return;
+        }
+        // The translator only produces run: workflow; container/script/shell are valid 1.0 and not checked.
+        JsonNode workflow = run.path("workflow");
+        if (!workflow.isObject()) {
+            return;
+        }
+        for (String field : List.of("namespace", "name", "version")) {
+            if (!workflow.path(field).isTextual() || workflow.path(field).asText().isBlank()) {
+                error(results, path + ".run.workflow." + field, "missing_field",
+                        "'" + field + "' is required and must be a non-blank string.");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // emit task  (← eventRef action)
+    // ------------------------------------------------------------------
+
+    private void validateEmitTask(JsonNode body, String path, List<ValidationResult> results) {
+        JsonNode type = body.path("emit").path("event").path("with").path("type");
+        if (!type.isTextual() || type.asText().isBlank()) {
+            error(results, path + ".emit.event.with.type", "missing_field",
+                    "'emit.event.with.type' is required and must be a non-blank string.");
         }
     }
 

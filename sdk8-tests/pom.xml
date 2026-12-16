@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Verifies that workflows migrated by the tool load and run on the 1.0 / SDK 8 platform.
+
+  This is a separate Maven project on purpose: SDK 8 (cloud.openworkflow.sdk, Jackson 3,
+  json-schema-validator 3.x, Java 21) cannot share a classpath with the SDK 7.25 / Jackson 2
+  libraries the migration tool itself is built on. The tests run the *built CLI jar* as a
+  subprocess, exactly as a user would, and load its output with SDK 8.
+
+  Run:   mvn package                      (in the repository root: builds target/spec-convert.jar)
+         mvn -f sdk8-tests/pom.xml test   (needs a Java 21+ JDK)
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>org.openworkflow.migrationtool</groupId>
+    <artifactId>sdk8-tests</artifactId>
+    <version>1.0-SNAPSHOT</version>
+    <packaging>jar</packaging>
+
+    <properties>
+        <maven.compiler.release>21</maven.compiler.release>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <sdk8.version>8.0.0-CR3</sdk8.version>
+        <jersey.version>4.0.3</jersey.version>
+        <!-- Paths into the main project -->
+        <migration.jar>${project.basedir}/../target/spec-convert.jar</migration.jar>
+        <migration.examples>${project.basedir}/../src/test/resources/examples/v0.8</migration.examples>
+    </properties>
+
+    <dependencies>
+        <!-- SDK 8 runtime -->
+        <dependency>
+            <groupId>cloud.openworkflow.sdk</groupId>
+            <artifactId>openworkflow-impl-core</artifactId>
+            <version>${sdk8.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>cloud.openworkflow.sdk</groupId>
+            <artifactId>openworkflow-impl-jackson</artifactId>
+            <version>${sdk8.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>cloud.openworkflow.sdk</groupId>
+            <artifactId>openworkflow-impl-jq</artifactId>
+            <version>${sdk8.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>cloud.openworkflow.sdk</groupId>
+            <artifactId>openworkflow-impl-validation</artifactId>
+            <version>${sdk8.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>cloud.openworkflow.sdk</groupId>
+            <artifactId>openworkflow-impl-http-jakarta</artifactId>
+            <version>${sdk8.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>cloud.openworkflow.sdk</groupId>
+            <artifactId>openworkflow-impl-openapi-jackson</artifactId>
+            <version>${sdk8.version}</version>
+        </dependency>
+
+        <!-- 8.0.0-CR3 resolves jackson-databind 3.3.0 beside jackson-core 3.2.1, which lacks a
+             class databind needs. Pin core to the matching version. -->
+        <dependency>
+            <groupId>tools.jackson.core</groupId>
+            <artifactId>jackson-core</artifactId>
+            <version>3.3.0</version>
+        </dependency>
+
+        <!-- The SDK's HTTP module needs a JAX-RS client provider at runtime and leaves the
+             choice to the consumer. Jersey 4.0.x is what the SDK itself tests against. -->
+        <dependency>
+            <groupId>org.glassfish.jersey.core</groupId>
+            <artifactId>jersey-client</artifactId>
+            <version>${jersey.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.glassfish.jersey.inject</groupId>
+            <artifactId>jersey-hk2</artifactId>
+            <version>${jersey.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>6.1.0</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <!-- Fail fast with an actionable message instead of a compiler error when the JDK is
+                 too old. A skip is deliberately not used: a suite that silently does nothing would
+                 report success without having verified anything on SDK 8. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <version>3.7.0</version>
+                <executions>
+                    <execution>
+                        <id>require-java-21</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <requireJavaVersion>
+                                    <version>[21,)</version>
+                                    <message>The SDK 8 tests need a Java 21+ JDK (SDK 8 targets Java 21), but Maven is running on Java ${java.version}. Point JAVA_HOME at a JDK 21 or newer and retry, e.g. JAVA_HOME=/usr/lib/jvm/java-25-openjdk mvn -f sdk8-tests/pom.xml test</message>
+                                </requireJavaVersion>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.6.1</version>
+                <configuration>
+                    <systemPropertyVariables>
+                        <migration.jar>${migration.jar}</migration.jar>
+                        <migration.examples>${migration.examples}</migration.examples>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

@@ -302,7 +302,7 @@ CallServices:
         with: {}
 ```
 
-Actions with no `functionRef` emit a placeholder `set` task with a `_warning` property and a `WARNING / unsupported_feature` report entry.
+Actions with `subFlowRef` or `eventRef` are converted as described under "Action Conversion" below. Actions with none of `functionRef`, `subFlowRef` or `eventRef` emit a placeholder `set` task with a `_warning` property and a `WARNING / unsupported_feature` report entry.
 
 ---
 
@@ -449,9 +449,49 @@ Used by `operation`, `forEach`, `event` (foreach body), `parallel`, and `callbac
       argB: value2
 ```
 
-If the action has no `functionRef`, a placeholder `set` task is emitted with `_warning: "unsupported action type"` and a `WARNING / unsupported_feature` entry is added to the report.
+A `subFlowRef` action becomes `run: workflow`, and an `eventRef` action becomes `emit` (plus a `listen` for the result event). Only an action with none of `functionRef`, `subFlowRef` or `eventRef` emits a placeholder `set` task with `_warning: "unsupported action type"` and a `WARNING / unsupported_feature` report entry.
+
+### `subFlowRef` → `run: workflow`
+
+```yaml
+# subFlowRef: { workflowId: child, version: '2.0', invoke: sync }
+- child:
+    run:
+      await: true
+      workflow:
+        namespace: <the -n namespace>
+        name: child
+        version: 2.0.0
+```
+
+| 0.8 | 1.0 |
+|---|---|
+| `workflowId` | `run.workflow.name` |
+| `version` | `run.workflow.version`, normalised to semver. When absent, `0.0.1` is used and an INFO is reported. A 1.0 runtime matches the sub-workflow id exactly, so a missing or `latest` version would not resolve. |
+| *(migration namespace)* | `run.workflow.namespace` (the `-n` value; the child is assumed to be migrated into the same namespace) |
+| `invoke: sync` (default) / `async` | `await: true` / `false` |
+| `onParentComplete` | no 1.0 equivalent; reported (INFO) for async calls |
+
+A bare string `subFlowRef: child` is the same as `{ workflowId: child }`.
+
+### `eventRef` → `emit` (+ `listen`)
+
+`triggerEventRef` is resolved against the top-level `events` to a CloudEvent `type`; `data` becomes `emit.event.with.data` and `contextAttributes` become extension attributes. With the default `invoke: sync` and a `resultEventRef`, the action becomes a `do` of two tasks, `<name>Emit` and `<name>Result` (a `listen` for the result event type, with `resultEventTimeout` as the task `timeout`). With `invoke: async`, or no `resultEventRef`, it is a single `emit`.
 
 ---
+
+## Function Definitions (`FunctionDefs`)
+
+A migrated action is `call: <refName>`. In 1.0 that name must be defined under `use.functions`, otherwise a runtime treats it as a URI and fails. 0.8 top-level `functions` are therefore migrated to `use.functions`:
+
+| 0.8 function | 1.0 result |
+|---|---|
+| `type: rest` (default), `operation: <doc>#<operationId>` | `call: openapi` with `document.endpoint = <doc>` and `operationId` |
+| `asyncapi`, `rpc`, `graphql`, `odata`, `expression`, `custom` | **Not emitted.** WARNING / `unsupported_feature`; define it manually. A 1.0 `asyncapi` call needs a `message`/`subscription` that only exist at call time in 0.8. |
+| `operation` without `#<operationId>` | Not emitted; WARNING |
+| `functions: <file or URI>` (external definitions) | Not read; WARNING. The 0.8 SDK discards the reference, so `read()` restores it to be reported. |
+
+If nothing can be migrated, no `use` block is written. Calls to a function that is not defined in the workflow stay unresolved by design; the tool does not invent definitions.
 
 ## Event Type Resolution
 

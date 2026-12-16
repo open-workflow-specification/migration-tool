@@ -43,14 +43,16 @@ public class Callback {
      *   - If the state has an end marker, then → "end".
      *   - Otherwise a "TODO" placeholder is emitted with a warning.
      */
-    public static TaskItem handleCallback(String name,CallbackState state,Map<String, String> eventTypeByName) {
-        return handleCallbackFunction(name, state, eventTypeByName);
+    public static TaskItem handleCallback(String name,CallbackState state,Map<String, String> eventTypeByName,
+            String namespace) {
+        return handleCallbackFunction(name, state, eventTypeByName, namespace);
     }
 
     protected static TaskItem handleCallbackFunction(
             String name,
             CallbackState state,
-            Map<String, String> eventTypeByName) {
+            Map<String, String> eventTypeByName,
+            String namespace) {
 
         List<TaskItem> steps = new ArrayList<>();
 
@@ -66,7 +68,7 @@ public class Callback {
         // ----------------------------------------------------------------
         Action action = state.getAction();
         if (action != null) {
-            steps.add(util.convertAction(action));
+            steps.add(util.convertAction(action, namespace, eventTypeByName));
         }
 
         // ----------------------------------------------------------------
