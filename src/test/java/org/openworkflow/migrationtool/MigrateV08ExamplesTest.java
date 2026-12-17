@@ -55,6 +55,7 @@ class MigrateV08ExamplesTest {
         List<DynamicTest> tests = new ArrayList<>();
         tests.add(hard("document header is mapped from 0.8", () -> assertHeader(input, r)));
         tests.add(hard("output passes 1.0 schema (version normalised)", () -> assertSchema(r)));
+        tests.add(hard("every data filter is migrated or reported", () -> assertDataFiltersAccountedFor(input, r)));
         tests.add(known(file, KnownIssues.SEMVER, () -> assertSemver(r)));
         tests.add(known(file, KnownIssues.TOOL_VALIDATOR, () -> assertToolValidator(r)));
         tests.add(known(file, KnownIssues.NO_PLACEHOLDERS, () -> assertNoPlaceholders(r)));
@@ -103,6 +104,37 @@ class MigrateV08ExamplesTest {
      * first so this check isolates structural problems from the (separately tracked) semver
      * defect.
      */
+    /**
+     * Data filters change the data a workflow sees, so one that is neither migrated nor reported
+     * would give a workflow that runs but behaves differently. Filters are not migrated yet, so
+     * each non-empty one in the source must appear in the report.
+     */
+    private static void assertDataFiltersAccountedFor(Path input, ExampleMigrator.Result r) throws IOException {
+        int inSource = countFilters(new com.fasterxml.jackson.databind.ObjectMapper(
+                input.toString().endsWith(".json") ? null : new com.fasterxml.jackson.dataformat.yaml.YAMLFactory())
+                .readTree(input.toFile()));
+        long reported = r.report().issues.stream()
+                .filter(i -> i.sourceLocation != null && i.sourceLocation.contains("DataFilter")).count();
+        assertEquals(inSource, reported, "data filters in the source vs. reported");
+    }
+
+    private static int countFilters(JsonNode n) {
+        int count = 0;
+        for (var it = n.fields(); it.hasNext(); ) {
+            var e = it.next();
+            if (e.getKey().endsWith("DataFilter") && e.getValue().isObject() && e.getValue().size() > 0) {
+                count++;
+            }
+            count += countFilters(e.getValue());
+        }
+        for (JsonNode child : n) {
+            if (n.isArray()) {
+                count += countFilters(child);
+            }
+        }
+        return count;
+    }
+
     private static void assertSchema(ExampleMigrator.Result r) throws IOException {
         String normalised = r.yaml().replaceAll("(?m)^  version: .*$", "  version: 1.0.0");
         ExampleMigrator.readAs10WithSchemaValidation(normalised);

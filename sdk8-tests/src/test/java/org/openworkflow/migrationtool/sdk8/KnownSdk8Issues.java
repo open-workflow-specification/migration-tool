@@ -11,8 +11,9 @@ final class KnownSdk8Issues {
     static final String BUILDS = "builds a definition";
 
     private static final String EXTERNAL_FUNCTIONS =
-            "The 0.8 workflow keeps its function definitions in an external file. The tool does not "
-                    + "read it, so `call: <name>` has no `use.functions` entry (reported as a WARNING).";
+            "The 0.8 workflow keeps its function definitions in an external file that the README never "
+                    + "shows, so there is no companion fixture. The tool reports the unreadable reference "
+                    + "(WARNING) and `call: <name>` has no `use.functions` entry.";
     private static final String SPLIT_EXAMPLE =
             "UPSTREAM EXAMPLE: this README part calls functions that are only defined in part 1 "
                     + "(`orderfunctions.yml`, external), so it cannot stand alone.";
@@ -31,8 +32,6 @@ final class KnownSdk8Issues {
             BUILDS,
             Map.ofEntries(
                     Map.entry("book-lending.yaml", EXTERNAL_FUNCTIONS),
-                    Map.entry("online-food-ordering-1.yaml", EXTERNAL_FUNCTIONS),
-                    Map.entry("reusing-function-and-event-definitions.yaml", EXTERNAL_FUNCTIONS),
                     Map.entry("online-food-ordering-2.yaml", SPLIT_EXAMPLE),
                     Map.entry("online-food-ordering-3.yaml", SPLIT_EXAMPLE),
                     Map.entry("new-patient-onboarding.json", UPSTREAM_NAME_MISMATCH),

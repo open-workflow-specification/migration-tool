@@ -28,8 +28,18 @@ final class MigratedWorkflows {
                 "CLI jar not found at " + JAR.toAbsolutePath().normalize() + ": run `mvn package` in the repository root first");
         try (Stream<Path> s = Files.list(EXAMPLES)) {
             return s.filter(p -> p.toString().endsWith(".yaml") || p.toString().endsWith(".json"))
+                    .filter(MigratedWorkflows::isWorkflow)
                     .sorted()
                     .toList();
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Companion files (external function/event definitions) sit beside the workflows but are not workflows. */
+    private static boolean isWorkflow(Path p) {
+        try {
+            return Files.readString(p).contains("specVersion");
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }

@@ -10,6 +10,7 @@ import org.openworkflow.migrationtool.report.ReportWriter;
 import org.openworkflow.migrationtool.validator.OutputValidator;
 import org.openworkflow.migrationtool.validator.ValidationResult;
 import org.openworkflow.migrationtool.transformer.Callback;
+import org.openworkflow.migrationtool.transformer.DataFilters;
 import org.openworkflow.migrationtool.transformer.Event;
 import org.openworkflow.migrationtool.transformer.FunctionDefs;
 import org.openworkflow.migrationtool.transformer.ForEach;
@@ -26,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -323,16 +325,20 @@ public class SpecConvert {
         ObjectMapper mapper = util.isYaml(path) ? new YamlObjectMapper() : new JsonObjectMapper();
         mapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
         io.serverlessworkflow.api.Workflow wf = mapper.readValue(path.toFile(), io.serverlessworkflow.api.Workflow.class);
-        restoreExternalFunctionsReference(mapper.readTree(path.toFile()), wf);
+        JsonNode raw = mapper.readTree(path.toFile());
+        restoreExternalFunctionsReference(raw, wf, path);
+        restoreExternalEventsReference(raw, wf, path);
         return wf;
     }
 
     /**
      * When {@code functions} is a string (an external file/URI), the 0.8 SDK tries to load it from
      * the classpath, fails, and keeps neither the string nor any definitions. Put the reference
-     * back so the migration can report it instead of silently dropping the functions.
+     * back and, if the file sits next to the workflow, load its definitions; otherwise the
+     * migration reports the unreadable reference instead of silently dropping the functions.
      */
-    private static void restoreExternalFunctionsReference(JsonNode raw, io.serverlessworkflow.api.Workflow wf) {
+    private static void restoreExternalFunctionsReference(JsonNode raw, io.serverlessworkflow.api.Workflow wf,
+            Path workflowPath) {
         JsonNode functions = raw.get("functions");
         if (functions == null || !functions.isTextual()) {
             return;
@@ -341,6 +347,74 @@ public class SpecConvert {
             wf.setFunctions(new io.serverlessworkflow.api.workflow.Functions());
         }
         wf.getFunctions().setRefValue(functions.asText());
+        JsonNode defs = loadExternalDefinitions(functions.asText(), "functions", workflowPath);
+        if (defs != null) {
+            try {
+                io.serverlessworkflow.api.functions.FunctionDefinition[] parsed = new JsonObjectMapper()
+                        .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+                        .treeToValue(defs, io.serverlessworkflow.api.functions.FunctionDefinition[].class);
+                wf.getFunctions().setFunctionDefs(new ArrayList<>(List.of(parsed)));
+                wf.getFunctions().setRefValue(null);
+            } catch (IOException | RuntimeException e) {
+                log.warn("Could not parse external functions file '{}': {}", functions.asText(), e.getMessage());
+            }
+        }
+    }
+
+    /** Same as {@link #restoreExternalFunctionsReference} for the {@code events} definitions. */
+    private static void restoreExternalEventsReference(JsonNode raw, io.serverlessworkflow.api.Workflow wf,
+            Path workflowPath) {
+        JsonNode events = raw.get("events");
+        if (events == null || !events.isTextual()) {
+            return;
+        }
+        if (wf.getEvents() == null) {
+            wf.setEvents(new io.serverlessworkflow.api.workflow.Events());
+        }
+        wf.getEvents().setRefValue(events.asText());
+        JsonNode defs = loadExternalDefinitions(events.asText(), "events", workflowPath);
+        if (defs != null) {
+            try {
+                io.serverlessworkflow.api.events.EventDefinition[] parsed = new JsonObjectMapper()
+                        .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+                        .treeToValue(defs, io.serverlessworkflow.api.events.EventDefinition[].class);
+                wf.getEvents().setEventDefs(new ArrayList<>(List.of(parsed)));
+                wf.getEvents().setRefValue(null);
+            } catch (IOException | RuntimeException e) {
+                log.warn("Could not parse external events file '{}': {}", events.asText(), e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Load the {@code key} array from an external definitions file that sits relative to the
+     * workflow ({@code file://} prefix allowed). Remote (http/https) references are never fetched.
+     *
+     * @return the array node, or {@code null} if the file is absent, remote or not in the expected shape
+     */
+    private static JsonNode loadExternalDefinitions(String reference, String key, Path workflowPath) {
+        if (reference.startsWith("http://") || reference.startsWith("https://")) {
+            return null;
+        }
+        String relative = reference.startsWith("file://") ? reference.substring("file://".length()) : reference;
+        Path dir = workflowPath.toAbsolutePath().getParent();
+        Path file = dir == null ? Path.of(relative) : dir.resolve(relative).normalize();
+        if (!Files.isRegularFile(file)) {
+            return null;
+        }
+        try {
+            ObjectMapper mapper = util.isYaml(file) ? new YamlObjectMapper() : new JsonObjectMapper();
+            JsonNode root = mapper.readTree(file.toFile());
+            JsonNode defs = root.isArray() ? root : root.get(key);
+            if (defs != null && defs.isArray()) {
+                log.info("Loaded external {} definitions from {}", key, file);
+                return defs;
+            }
+            log.warn("External file '{}' has no '{}' array; ignoring it.", file, key);
+        } catch (IOException e) {
+            log.warn("Could not read external {} file '{}': {}", key, file, e.getMessage());
+        }
+        return null;
     }
 
     /**
@@ -430,6 +504,21 @@ public class SpecConvert {
     // 1.0 do-list builder
     // -----------------------------------------------------------------------
 
+    /** Data filters are not migrated; report each one that would change the workflow's data. */
+    private static void reportDataFilters(String stateName, State state) {
+        if (state instanceof io.serverlessworkflow.api.states.DefaultState ds) {
+            DataFilters.reportState(stateName, ds.getStateDataFilter());
+        }
+        String where = "states[" + stateName + "]";
+        if (state instanceof EventState es && es.getOnEvents() != null) {
+            es.getOnEvents().forEach(oe -> DataFilters.reportEvent(where, oe.getEventDataFilter()));
+        } else if (state instanceof CallbackState cs) {
+            DataFilters.reportEvent(where, cs.getEventDataFilter());
+        } else if (state instanceof SwitchState ss && ss.getEventConditions() != null) {
+            ss.getEventConditions().forEach(c -> DataFilters.reportEvent(where, c.getEventDataFilter()));
+        }
+    }
+
     /**
      * Build the 1.0 do block from the 0.8 states list.
      * Each state becomes a TaskItem keyed by the state's name.
@@ -457,6 +546,7 @@ public class SpecConvert {
         for (State state : src.getStates()) {
             String stateName = state.getName() != null ? state.getName() : "unnamed";
 
+            reportDataFilters(stateName, state);
             try {
             if (state instanceof InjectState) {
                 items.add(Inject.handleInject(stateName, (InjectState) state));

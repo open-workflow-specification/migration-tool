@@ -37,8 +37,20 @@ final class ExampleFixtures {
         }
     }
 
+    /**
+     * Companion files (external function/event definitions such as {@code functiondefs.json}) live
+     * beside the workflows that reference them but are not workflows themselves.
+     */
+    private static boolean isWorkflow(Path p) {
+        try {
+            return Files.readString(p).contains("specVersion");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     static Stream<Path> v08() {
-        return files(V08);
+        return files(V08).filter(ExampleFixtures::isWorkflow);
     }
 
     static Stream<Path> v10() {

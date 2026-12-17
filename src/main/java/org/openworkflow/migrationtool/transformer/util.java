@@ -61,6 +61,7 @@ public class util {
      */
     protected static TaskItem convertAction(Action action, String namespace,
             Map<String, String> eventTypeByName) {
+        DataFilters.reportAction(actionLabel(action), action.getActionDataFilter());
         if (action.getSubFlowRef() != null) {
             return convertSubFlow(action, namespace);
         }
@@ -97,6 +98,16 @@ public class util {
         SetTask setTask = new SetTask().withSet(new Set().withSetTaskConfiguration(cfg));
         String taskName = action.getName() != null ? action.getName() : "unsupportedAction";
         return new TaskItem(taskName, new Task().withSetTask(setTask));
+    }
+
+    private static String actionLabel(Action action) {
+        if (action.getName() != null) {
+            return action.getName();
+        }
+        if (action.getFunctionRef() != null && action.getFunctionRef().getRefName() != null) {
+            return action.getFunctionRef().getRefName();
+        }
+        return "unknown";
     }
 
     /**

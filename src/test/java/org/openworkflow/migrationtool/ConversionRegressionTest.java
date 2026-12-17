@@ -180,6 +180,50 @@ class ConversionRegressionTest {
     }
 
     @Test
+    void externalFunctionsFileBesideTheWorkflowIsLoaded(@TempDir Path dir) throws IOException {
+        Files.writeString(dir.resolve("fns.json"), """
+                { "functions": [ { "name": "Get status", "operation": "http://api.example.org/b.json#getStatus" } ] }
+                """);
+        Path in = writeWorkflow(dir, "functions: file://fns.json");
+
+        ExampleMigrator.Result r = ExampleMigrator.migrate(in, "default");
+
+        assertEquals("getStatus",
+                r.tree().path("use").path("functions").path("Get status").path("with").path("operationId").asText());
+        assertEquals(0, r.report().summary.statistics.warningsCount);
+    }
+
+    @Test
+    void externalEventsFileBesideTheWorkflowResolvesEventTypes(@TempDir Path dir) throws IOException {
+        Files.writeString(dir.resolve("evs.yml"), """
+                events:
+                - name: ReqEvent
+                  type: org.example.request
+                  source: /a
+                """);
+        Path in = dir.resolve("ev.yaml");
+        Files.writeString(in, """
+                id: ev
+                version: '1.0'
+                specVersion: '0.8'
+                name: Ev
+                start: Run
+                events: evs.yml
+                states:
+                - name: Run
+                  type: operation
+                  actions:
+                  - eventRef: { triggerEventRef: ReqEvent, invoke: async }
+                  end: true
+                """);
+
+        ExampleMigrator.Result r = ExampleMigrator.migrate(in, "default");
+
+        assertEquals("org.example.request",
+                actionTasks(r).get(0).path("ReqEvent").path("emit").path("event").path("with").path("type").asText());
+    }
+
+    @Test
     void noFunctionsMeansNoUseBlock(@TempDir Path dir) throws IOException {
         ExampleMigrator.Result r = ExampleMigrator.migrate(writeWorkflow(dir, ""), "default");
 
@@ -288,5 +332,82 @@ class ConversionRegressionTest {
         JsonNode task = actionTasks(r).get(0).path("ReqEvent");
         assertEquals("org.example.request", task.path("emit").path("event").path("with").path("type").asText());
         assertEquals(1, actionTasks(r).size());
+    }
+
+    // ---- data filters are reported, never silently dropped ---------------------------------------
+
+    @Test
+    void actionDataFilterIsReported(@TempDir Path dir) throws IOException {
+        Path in = dir.resolve("f.yaml");
+        Files.writeString(in, """
+                id: f
+                version: '1.0'
+                specVersion: '0.8'
+                name: F
+                start: Run
+                functions:
+                - name: Get
+                  operation: http://api.example.org/a.json#get
+                states:
+                - name: Run
+                  type: operation
+                  actions:
+                  - functionRef: { refName: Get }
+                    actionDataFilter: { results: "${ .greeting }", toStateData: "${ .out }" }
+                  end: true
+                """);
+
+        ExampleMigrator.Result r = ExampleMigrator.migrate(in, "default");
+
+        var issue = r.report().issues.stream()
+                .filter(i -> i.sourceLocation.endsWith("actionDataFilter")).findFirst().orElseThrow();
+        assertTrue(issue.original.contains("${ .greeting }"), issue.original);
+        assertTrue(issue.original.contains("toStateData"), issue.original);
+        assertEquals(1, r.report().summary.statistics.warningsCount);
+    }
+
+    @Test
+    void stateDataFilterIsReported(@TempDir Path dir) throws IOException {
+        Path in = dir.resolve("s.yaml");
+        Files.writeString(in, """
+                id: s
+                version: '1.0'
+                specVersion: '0.8'
+                name: S
+                start: Wait
+                states:
+                - name: Wait
+                  type: sleep
+                  duration: PT1S
+                  stateDataFilter: { input: "${ .a }", output: "${ .b }" }
+                  end: true
+                """);
+
+        ExampleMigrator.Result r = ExampleMigrator.migrate(in, "default");
+
+        assertTrue(r.report().issues.stream().anyMatch(
+                i -> "states[Wait].stateDataFilter".equals(i.sourceLocation) && i.original.contains("${ .b }")));
+    }
+
+    @Test
+    void emptyDataFilterIsNotReported(@TempDir Path dir) throws IOException {
+        Path in = dir.resolve("e.yaml");
+        Files.writeString(in, """
+                id: e
+                version: '1.0'
+                specVersion: '0.8'
+                name: E
+                start: Wait
+                states:
+                - name: Wait
+                  type: sleep
+                  duration: PT1S
+                  stateDataFilter: {}
+                  end: true
+                """);
+
+        ExampleMigrator.Result r = ExampleMigrator.migrate(in, "default");
+
+        assertEquals(0, r.report().summary.statistics.warningsCount);
     }
 }

@@ -489,9 +489,13 @@ A migrated action is `call: <refName>`. In 1.0 that name must be defined under `
 | `type: rest` (default), `operation: <doc>#<operationId>` | `call: openapi` with `document.endpoint = <doc>` and `operationId` |
 | `asyncapi`, `rpc`, `graphql`, `odata`, `expression`, `custom` | **Not emitted.** WARNING / `unsupported_feature`; define it manually. A 1.0 `asyncapi` call needs a `message`/`subscription` that only exist at call time in 0.8. |
 | `operation` without `#<operationId>` | Not emitted; WARNING |
-| `functions: <file or URI>` (external definitions) | Not read; WARNING. The 0.8 SDK discards the reference, so `read()` restores it to be reported. |
+| `functions: <file>` / `events: <file>` (external definitions) | Loaded when the file exists relative to the workflow (`file://` prefix allowed; JSON or YAML; either a `functions:`/`events:` key or a bare array). http(s) references are never fetched. If the file cannot be read, a WARNING is reported and the calls will not resolve. The 0.8 SDK discards the reference, so `read()` restores it. |
 
 If nothing can be migrated, no `use` block is written. Calls to a function that is not defined in the workflow stay unresolved by design; the tool does not invent definitions.
+
+## Data Filters (`DataFilters`) — NOT MIGRATED
+
+0.8 `stateDataFilter`, `actionDataFilter` and `eventDataFilter` are **not migrated yet**. They change the data a workflow sees (`results`, `toStateData`, `input`/`output`, `data`), so a migrated workflow that ignores them can run and still behave differently from the 0.8 original. Every non-empty filter is therefore reported as a `WARNING / unsupported_feature`, with the original field values in the report's `original` column, and the manual action suggests the 1.0 construct to use (`input.from` / `output.as`). An empty filter (`{}`) is not reported. 12 of the 31 0.8 README examples use data filters, and `MigrateV08ExamplesTest` asserts that every filter in a source file appears in its report.
 
 ## Event Type Resolution
 
