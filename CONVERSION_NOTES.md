@@ -493,9 +493,31 @@ A migrated action is `call: <refName>`. In 1.0 that name must be defined under `
 
 If nothing can be migrated, no `use` block is written. Calls to a function that is not defined in the workflow stay unresolved by design; the tool does not invent definitions.
 
-## Data Filters (`DataFilters`) — NOT MIGRATED
+## Data Flow and Data Filters (`DataFlow`, `DataFilters`)
 
-0.8 `stateDataFilter`, `actionDataFilter` and `eventDataFilter` are **not migrated yet**. They change the data a workflow sees (`results`, `toStateData`, `input`/`output`, `data`), so a migrated workflow that ignores them can run and still behave differently from the 0.8 original. Every non-empty filter is therefore reported as a `WARNING / unsupported_feature`, with the original field values in the report's `original` column, and the manual action suggests the 1.0 construct to use (`input.from` / `output.as`). An empty filter (`{}`) is not reported. 12 of the 31 0.8 README examples use data filters, and `MigrateV08ExamplesTest` asserts that every filter in a source file appears in its report.
+**The difference.** 0.8 keeps one accumulating *state data* document: every action result is merged into it, so later states still see earlier data. In 1.0 a task's output simply becomes the next task's input, so without help earlier data is lost. This was confirmed by running both forms on SDK 8 (a later task reading `.person.name` got `null` when the output was not merged).
+
+**What the tool does.** In a *sequential operation state*, each `call` task gets an `output.as` that merges the result into `$input` using the 0.8 merge rules (objects merge key by key with the new value winning; arrays concatenate keeping unique elements). Plain jq `*` is not used, because it replaces arrays. The merge is a jq function inlined in the expression, since an expression cannot reference a shared definition, so each such task carries a long `output.as`.
+
+| 0.8 | 1.0 |
+|---|---|
+| no filter | `output.as: ${ def m(..); m($input; (.)) }` |
+| `actionDataFilter.results` | the selection merged instead of `.` |
+| `actionDataFilter.toStateData` | the result is merged into that path (`.path \|= m(.; $r)`); `${ }` and bare jq are both accepted |
+| `actionDataFilter.useResults: false` | `output.as: ${ $input }` |
+| `actionDataFilter.fromStateData` | **not migrated** (WARNING): the task's expressions still see all state data |
+| `stateDataFilter.input` / `output` (sequential operation state) | `input.from` / `output.as` on the state's `do` task |
+| a result that selects nothing (`null`) | the data is left unchanged |
+
+Every non-empty filter produces exactly one report entry: INFO when migrated, WARNING when not. An empty filter (`{}`) is not reported.
+
+**Not migrated yet** (WARNING; the result replaces the data, as before):
+- `parallel` operation states, `forEach`, `event`, `callback`, `switch` and `parallel` states: actions there are not merged, and a warning says so even when there is no filter.
+- `eventDataFilter` (`data`, `toStateData`, `useData`), and `stateDataFilter` on non-sequential-operation states.
+- Event payloads are not merged into the state data.
+- `subFlowRef` and `eventRef` actions are not merged (they do not produce a call result).
+
+**Verification.** `DataFlowScenarioTest` (SDK 8 suite) runs the expression the CLI generated for a one-action workflow on SDK 8's jq against data chosen by the test, including the 0.8 specification's own merge example, and was shown to fail when array concatenation, `toStateData` or `useResults` handling is broken. It stands a `set` task in for the call result, so it tests the generated expression and the filter mapping, not the HTTP call.
 
 ## Event Type Resolution
 

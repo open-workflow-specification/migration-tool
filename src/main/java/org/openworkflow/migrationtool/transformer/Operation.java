@@ -33,6 +33,11 @@ public class Operation {
      * Each action's functionRef becomes a call task:
      *   { "<refName>": { call: "<refName>", with: { <arguments> } } }
      */
+    /** True when the state's {@code stateDataFilter} is mapped to the migrated task (sequential mode only). */
+    public static boolean migratesStateFilter(OperationState state) {
+        return state.getActionMode() != OperationState.ActionMode.PARALLEL;
+    }
+
     public static TaskItem handleOperation(String name, OperationState state, String namespace,
             Map<String, String> eventTypeByName) {
         return handleOperationFunction(name, state, namespace, eventTypeByName);
@@ -72,10 +77,14 @@ public class Operation {
         // sequential → do task containing each action as a call task in order
         List<TaskItem> actionItems = new ArrayList<>();
         for (Action action : actions) {
-            actionItems.add(util.convertAction(action, namespace, eventTypeByName));
+            actionItems.add(util.convertAction(action, namespace, eventTypeByName, true));
         }
         DoTask doTask =
                 new DoTask().withDo(actionItems);
+        if (state.getStateDataFilter() != null) {
+            DataFlow.applyStateFilter(doTask, state.getStateDataFilter().getInput(),
+                    state.getStateDataFilter().getOutput());
+        }
         if (then != null) {
             doTask.withThen(then);
         }

@@ -337,7 +337,7 @@ class ConversionRegressionTest {
     // ---- data filters are reported, never silently dropped ---------------------------------------
 
     @Test
-    void actionDataFilterIsReported(@TempDir Path dir) throws IOException {
+    void actionDataFilterIsMigratedAndReportedAsInfo(@TempDir Path dir) throws IOException {
         Path in = dir.resolve("f.yaml");
         Files.writeString(in, """
                 id: f
@@ -363,7 +363,65 @@ class ConversionRegressionTest {
                 .filter(i -> i.sourceLocation.endsWith("actionDataFilter")).findFirst().orElseThrow();
         assertTrue(issue.original.contains("${ .greeting }"), issue.original);
         assertTrue(issue.original.contains("toStateData"), issue.original);
-        assertEquals(1, r.report().summary.statistics.warningsCount);
+        assertEquals("INFO", issue.severity);
+        assertEquals(0, r.report().summary.statistics.warningsCount);
+        assertTrue(r.yaml().contains("output:"), "the call task must carry an output.as");
+    }
+
+    @Test
+    void fromStateDataIsStillReportedAsAWarning(@TempDir Path dir) throws IOException {
+        Path in = dir.resolve("fsd.yaml");
+        Files.writeString(in, """
+                id: fsd
+                version: '1.0'
+                specVersion: '0.8'
+                name: Fsd
+                start: Run
+                functions:
+                - name: Get
+                  operation: http://api.example.org/a.json#get
+                states:
+                - name: Run
+                  type: operation
+                  actions:
+                  - functionRef: { refName: Get }
+                    actionDataFilter: { fromStateData: "${ .a }" }
+                  end: true
+                """);
+
+        ExampleMigrator.Result r = ExampleMigrator.migrate(in, "default");
+
+        assertTrue(r.report().issues.stream().anyMatch(
+                i -> i.sourceLocation.endsWith("actionDataFilter") && "WARNING".equals(i.severity)));
+    }
+
+    @Test
+    void actionsOutsideSequentialOperationStatesWarnThatResultsAreNotMerged(@TempDir Path dir) throws IOException {
+        Path in = dir.resolve("p.yaml");
+        Files.writeString(in, """
+                id: p
+                version: '1.0'
+                specVersion: '0.8'
+                name: P
+                start: Run
+                functions:
+                - name: Get
+                  operation: http://api.example.org/a.json#get
+                states:
+                - name: Run
+                  type: operation
+                  actionMode: parallel
+                  actions:
+                  - functionRef: { refName: Get }
+                  end: true
+                """);
+
+        ExampleMigrator.Result r = ExampleMigrator.migrate(in, "default");
+
+        assertTrue(r.report().issues.stream().anyMatch(
+                i -> i.message.contains("replaces the data") && "WARNING".equals(i.severity)),
+                "an un-merged call result must not pass silently");
+        assertFalse(r.yaml().contains("output:"));
     }
 
     @Test
@@ -387,6 +445,7 @@ class ConversionRegressionTest {
 
         assertTrue(r.report().issues.stream().anyMatch(
                 i -> "states[Wait].stateDataFilter".equals(i.sourceLocation) && i.original.contains("${ .b }")));
+        assertEquals(1, r.report().summary.statistics.warningsCount);
     }
 
     @Test

@@ -507,7 +507,8 @@ public class SpecConvert {
     /** Data filters are not migrated; report each one that would change the workflow's data. */
     private static void reportDataFilters(String stateName, State state) {
         if (state instanceof io.serverlessworkflow.api.states.DefaultState ds) {
-            DataFilters.reportState(stateName, ds.getStateDataFilter());
+            boolean migrated = state instanceof OperationState os && Operation.migratesStateFilter(os);
+            DataFilters.reportState(stateName, ds.getStateDataFilter(), migrated);
         }
         String where = "states[" + stateName + "]";
         if (state instanceof EventState es && es.getOnEvents() != null) {

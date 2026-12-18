@@ -61,7 +61,28 @@ public class util {
      */
     protected static TaskItem convertAction(Action action, String namespace,
             Map<String, String> eventTypeByName) {
-        DataFilters.reportAction(actionLabel(action), action.getActionDataFilter());
+        return convertAction(action, namespace, eventTypeByName, false);
+    }
+
+    /**
+     * @param mergeResult when true a {@code call} task's result is merged into the state data, as 0.8
+     *                    does (see {@link DataFlow}); only done where that is implemented and tested
+     *                    (sequential operation states). Elsewhere the result replaces the data, which
+     *                    is reported.
+     */
+    protected static TaskItem convertAction(Action action, String namespace,
+            Map<String, String> eventTypeByName, boolean mergeResult) {
+        boolean isCall = action.getFunctionRef() != null && action.getSubFlowRef() == null
+                && action.getEventRef() == null;
+        boolean merged = mergeResult && isCall;
+        DataFilters.reportAction(actionLabel(action), action.getActionDataFilter(), merged);
+        if (isCall && !merged && action.getActionDataFilter() == null) {
+            ReportCollector.get().addIssue(Severity.WARNING, Category.unsupported_feature,
+                    "action(" + actionLabel(action) + ")",
+                    "In 0.8 this action's result is merged into the state data; here it replaces the data, "
+                            + "so later tasks will not see data produced earlier.",
+                    null, null, "Merge the result into `$input` with `output.as` if later tasks need earlier data.");
+        }
         if (action.getSubFlowRef() != null) {
             return convertSubFlow(action, namespace);
         }
@@ -83,7 +104,12 @@ public class util {
                     .withWith(args);
 
             String taskName = action.getName() != null ? action.getName() : refName;
-            return new TaskItem(taskName, new Task().withCallTask(new CallTask().withCallFunction(callFn)));
+            TaskItem callItem = new TaskItem(taskName,
+                    new Task().withCallTask(new CallTask().withCallFunction(callFn)));
+            if (merged) {
+                DataFlow.applyMerge(callItem, action.getActionDataFilter());
+            }
+            return callItem;
         }
 
         // Fallback: unsupported action type — emit a set task with a warning marker
