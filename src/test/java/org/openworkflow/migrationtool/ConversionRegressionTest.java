@@ -469,4 +469,111 @@ class ConversionRegressionTest {
 
         assertEquals(0, r.report().summary.statistics.warningsCount);
     }
+
+    // ---- forEach loop variable and action condition ----------------------------------------------
+
+    private static Path writeForEach(Path dir, String iterationParam, String actions) throws IOException {
+        Path in = dir.resolve("fe.yaml");
+        Files.writeString(in, """
+                id: fe
+                version: '1.0'
+                specVersion: '0.8'
+                name: Fe
+                start: Loop
+                functions:
+                - name: Get
+                  operation: http://api.example.org/a.json#get
+                states:
+                - name: Loop
+                  type: foreach
+                  inputCollection: "${ .items }"
+                  iterationParam: %s
+                  actions:
+                %s
+                  end: true
+                """.formatted(iterationParam, actions.indent(2).stripTrailing()));
+        return in;
+    }
+
+    @Test
+    void forEachLoopVariableReadsBecomeVariableReferences(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeForEach(dir, "item", """
+                - functionRef: { refName: Get, arguments: { id: "${ .item.id }", other: "${ .order.item }" } }
+                """), "default");
+
+        JsonNode loop = r.tree().path("do").get(0).path("Loop");
+        assertEquals("item", loop.path("for").path("each").asText());
+        JsonNode with = loop.path("do").get(0).path("Get").path("with");
+        assertEquals("${ $item.id }", with.path("id").asText());
+        assertEquals("${ .order.item }", with.path("other").asText(), "a field named item on another object must not change");
+        assertTrue(r.report().issues.stream().anyMatch(i -> i.message.contains("loop variable")));
+    }
+
+    @Test
+    void forEachIterationParamWrittenAsExpressionBecomesAName(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeForEach(dir, "\"${ .tx }\"", """
+                - functionRef: { refName: Get, arguments: { v: "${ .tx }" } }
+                """), "default");
+
+        JsonNode loop = r.tree().path("do").get(0).path("Loop");
+        assertEquals("tx", loop.path("for").path("each").asText());
+        assertEquals("${ $tx }", loop.path("do").get(0).path("Get").path("with").path("v").asText());
+    }
+
+    @Test
+    void unusableIterationParamFallsBackToItemAndWarns(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeForEach(dir, "\"${ .a.b }\"", """
+                - functionRef: { refName: Get }
+                """), "default");
+
+        assertEquals("item", r.tree().path("do").get(0).path("Loop").path("for").path("each").asText());
+        assertTrue(r.report().issues.stream().anyMatch(
+                i -> i.sourceLocation.endsWith("iterationParam") && "WARNING".equals(i.severity)));
+    }
+
+    @Test
+    void actionConditionBecomesIf(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeForEach(dir, "tx", """
+                - functionRef: { refName: Get }
+                  condition: "${ .tx > 5 }"
+                """), "default");
+
+        assertEquals("${ $tx > 5 }", r.tree().path("do").get(0).path("Loop").path("do").get(0).path("Get").path("if").asText());
+    }
+
+    @Test
+    void conditionUsingConstIsWarned(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeForEach(dir, "tx", """
+                - functionRef: { refName: Get }
+                  condition: "${ .tx > $CONST.limit }"
+                """), "default");
+
+        assertTrue(r.report().issues.stream().anyMatch(
+                i -> i.sourceLocation.endsWith(".condition") && i.message.contains("$CONST")
+                        && "WARNING".equals(i.severity)));
+    }
+
+    @Test
+    void forEachEventRefDataGetsTheLoopVariableToo(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeForEach(dir, "item", """
+                - eventRef: { triggerEventRef: ReqEvent, data: { id: "${ .item.id }" }, invoke: async }
+                """).toAbsolutePath(), "default");
+        // the source has no events block, so the trigger name is used as the type
+        JsonNode emit = r.tree().path("do").get(0).path("Loop").path("do").get(0).path("ReqEvent")
+                .path("emit").path("event").path("with");
+        assertEquals("${ $item.id }", emit.path("data").path("id").asText(), r.yaml());
+    }
+
+    @Test
+    void forEachBatchSizeIsReportedAsDropped(@TempDir Path dir) throws IOException {
+        Path in = writeForEach(dir, "item", """
+                - functionRef: { refName: Get }
+                """);
+        Files.writeString(in, Files.readString(in).replace("iterationParam: item", "iterationParam: item\n  batchSize: 3"));
+
+        ExampleMigrator.Result r = ExampleMigrator.migrate(in, "default");
+
+        assertTrue(r.report().issues.stream().anyMatch(
+                i -> i.sourceLocation.endsWith("batchSize") && "WARNING".equals(i.severity)));
+    }
 }

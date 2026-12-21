@@ -72,6 +72,37 @@ public class util {
      */
     protected static TaskItem convertAction(Action action, String namespace,
             Map<String, String> eventTypeByName, boolean mergeResult) {
+        TaskItem item = convertActionBody(action, namespace, eventTypeByName, mergeResult);
+        applyCondition(action, item);
+        return item;
+    }
+
+    /** 0.8 action {@code condition} → 1.0 {@code if} on the converted task. */
+    private static void applyCondition(Action action, TaskItem item) {
+        String condition = action.getCondition();
+        if (condition == null || condition.isBlank()) {
+            return;
+        }
+        Object task = item.getTask().get();
+        if (task instanceof io.serverlessworkflow.api.types.CallTask call) {
+            task = call.get();
+        }
+        if (task instanceof io.serverlessworkflow.api.types.TaskBase base) {
+            base.setIf(DataFlow.wrap(condition));
+        }
+        String location = "action(" + actionLabel(action) + ").condition";
+        if (condition.contains("$CONST")) {
+            ReportCollector.get().addIssue(Severity.WARNING, Category.unsupported_feature, location,
+                    "The condition refers to $CONST; 0.8 constants are not migrated, so it will not evaluate.",
+                    condition, null, "Replace $CONST references with a value or a 1.0 expression.");
+        } else {
+            ReportCollector.get().addIssue(Severity.INFO, Category.state_transformation, location,
+                    "Action condition migrated to the task's `if`.", condition, DataFlow.wrap(condition), null);
+        }
+    }
+
+    private static TaskItem convertActionBody(Action action, String namespace,
+            Map<String, String> eventTypeByName, boolean mergeResult) {
         boolean isCall = action.getFunctionRef() != null && action.getSubFlowRef() == null
                 && action.getEventRef() == null;
         boolean merged = mergeResult && isCall;

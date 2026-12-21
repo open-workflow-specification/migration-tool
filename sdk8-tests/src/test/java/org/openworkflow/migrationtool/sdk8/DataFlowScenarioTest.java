@@ -165,4 +165,61 @@ class DataFlowScenarioTest {
                 "{\"greeting\":\"Hi\"}", "{\"keep\":1}", "{\"keep\":1}");
     }
 
+
+    // ---- stateDataFilter -> input.from / output.as, executed as migrated ------------------------
+
+    /**
+     * Migrates a one-state 0.8 workflow with a stateDataFilter and runs the migrated state task
+     * on SDK 8. The state's inner call is swapped for a {@code set} that echoes what it received, so
+     * the test sees what {@code input.from} delivered and what {@code output.as} returned.
+     */
+    private JsonNode runStateFilter(String stateDataFilter, String inputJson) throws Exception {
+        Path in = Files.writeString(dir.resolve("sf.yaml"), String.join("\n",
+                "id: sf", "version: '1.0'", "specVersion: '0.8'", "name: Sf", "start: Run",
+                "functions:", "- name: Get", "  operation: http://api.example.org/a.json#get",
+                "states:", "- name: Run", "  type: operation",
+                "  stateDataFilter: " + stateDataFilter,
+                "  actions:", "  - functionRef: { refName: Get }", "  end: true", ""), StandardCharsets.UTF_8);
+        JsonNode migrated = new YAMLMapper().readTree(Files.readString(MigratedWorkflows.migrate(in, dir)));
+        // the inner call becomes a set that echoes the data the state handed it
+        var inner = (tools.jackson.databind.node.ObjectNode) migrated.path("do").get(0).path("Run").path("do").get(0)
+                .path("Get");
+        inner.remove("call");
+        inner.remove("with");
+        inner.remove("output");
+        inner.putObject("set").put("received", "${ . }");
+        Path f = Files.writeString(dir.resolve("sf.json"), JSON.writeValueAsString(migrated), StandardCharsets.UTF_8);
+        try (WorkflowApplication app = WorkflowApplication.builder().build()) {
+            var def = app.workflowDefinition(
+                    WorkflowReader.readWorkflow(f, WorkflowFormat.JSON, WorkflowReader.validation()));
+            var inst = def.instance(JSON.readValue(inputJson, Map.class));
+            inst.start().get(10, TimeUnit.SECONDS);
+            return JSON.readTree(JSON.writeValueAsString(inst.output().asJavaObject()));
+        }
+    }
+
+    @Test
+    void stateDataFilterInputSelectsWhatTheStateReceives() throws Exception {
+        JsonNode out = runStateFilter("{ input: \"${ .person }\" }", "{\"person\":{\"name\":\"Ann\"},\"noise\":1}");
+        assertEquals(JSON.readTree("{\"name\":\"Ann\"}"), out.path("received"), out.toString());
+    }
+
+    @Test
+    void stateDataFilterOutputSelectsWhatTheStateReturns() throws Exception {
+        JsonNode out = runStateFilter("{ output: \"${ .received.person }\" }", "{\"person\":\"Ann\",\"noise\":1}");
+        assertEquals("Ann", out.asText(), out.toString());
+    }
+
+    @Test
+    void stateDataFilterInputAndOutputTogether() throws Exception {
+        JsonNode out = runStateFilter("{ input: \"${ .person }\", output: \"${ .received.name }\" }",
+                "{\"person\":{\"name\":\"Ann\"},\"noise\":1}");
+        assertEquals("Ann", out.asText(), out.toString());
+    }
+
+    @Test
+    void useResultsFalseKeepsTheDataAsMigratedByTheCli() throws Exception {
+        String as = generatedOutputAs("    actionDataFilter: { useResults: false }");
+        assertEquals("${ $input }", as);
+    }
 }

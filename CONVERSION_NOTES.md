@@ -519,6 +519,20 @@ Every non-empty filter produces exactly one report entry: INFO when migrated, WA
 
 **Verification.** `DataFlowScenarioTest` (SDK 8 suite) runs the expression the CLI generated for a one-action workflow on SDK 8's jq against data chosen by the test, including the 0.8 specification's own merge example, and was shown to fail when array concatenation, `toStateData` or `useResults` handling is broken. It stands a `set` task in for the call result, so it tests the generated expression and the filter mapping, not the HTTP call.
 
+## forEach Loop Variable and Action Conditions (`LoopVariable`)
+
+In 0.8 the `iterationParam` is a field of the data: with `iterationParam: item` the actions read `.item`. In 1.0 `for.each` names a jq **variable**, so the same value is `$item` and `.item` is `null` (verified on SDK 8: a loop body reading `.item` got `null`, reading `$item` got the item). Without a rewrite a migrated loop silently processes `null` on every iteration.
+
+Inside a `forEach` state the tool therefore rewrites `.name` to `$name` in the action's `arguments`, event `data` and `condition`, and reports each action it changed (INFO). The rewrite only touches whole `${ }` expressions, leaves string literals alone, and does not touch a field access on something else (`.order.item`, `(.a).item`, `.items`, `.item_count`).
+
+`iterationParam` written as an expression (`"${ .tx }"`, as in `process-transactions`) is reduced to its name (`tx`); one that cannot be reduced falls back to `item` with a WARNING.
+
+An action `condition` becomes the task's `if` (after the loop-variable rewrite). A condition using `$CONST` is migrated but WARNED, since 0.8 `constants` are not migrated and the expression will not evaluate.
+
+**Not done:** the rewrite is only applied in `forEach` states. A `.name` read of the loop variable in a `stateDataFilter` or `outputCollection` is not rewritten, and `outputCollection` is still dropped (WARNING).
+
+**Verification.** `LoopVariableTest` covers the rewrite rules. `ForEachScenarioTest` (SDK 8 suite) runs the CLI's output for small forEach workflows on SDK 8, with `set` tasks in place of the calls, and was shown to fail when the rewrite or the condition mapping is disabled.
+
 ## Event Type Resolution
 
 At the start of `buildDo()`, a `Map<String, String>` of `eventRef name → CloudEvent type` is built from the workflow's top-level `events` block. Both `Listen` and `Callback` transformers use this map to resolve symbolic event names to their CloudEvent `type` strings. If a name has no definition, the name itself is used as the type.

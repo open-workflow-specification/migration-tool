@@ -42,6 +42,21 @@ public class ForEach {
             Map<String, String> eventTypeByName) {
         String in = state.getInputCollection() != null ? state.getInputCollection() : "${ .[] }";
         String each = state.getIterationParam() != null ? state.getIterationParam() : "item";
+        String variable = LoopVariable.identifier(each);
+        if (variable == null) {
+            variable = "item";
+            ReportCollector.get().addIssue(Severity.WARNING, Category.unsupported_feature,
+                    "states[" + name + "].iterationParam",
+                    "iterationParam is not a usable loop variable name; 'item' was used instead.",
+                    each, "item", "Check the loop variable references inside the forEach actions.");
+        } else if (!variable.equals(each)) {
+            ReportCollector.get().addIssue(Severity.INFO, Category.state_transformation,
+                    "states[" + name + "].iterationParam",
+                    "iterationParam was written as an expression; it was reduced to the variable name '"
+                            + variable + "'.",
+                    each, variable, null);
+        }
+        each = variable;
 
         log.info("Converting forEach state '{}' (in={}, each={})", name, in, each);
 
@@ -69,6 +84,7 @@ public class ForEach {
 
         List<TaskItem> doItems = new ArrayList<>();
         for (Action action : actions) {
+            rewriteLoopVariable(name, action, each);
             doItems.add(util.convertAction(action, namespace, eventTypeByName));
         }
 
@@ -86,5 +102,33 @@ public class ForEach {
         }
 
         return new TaskItem(name, new Task().withForTask(forTask));
+    }
+
+    /**
+     * In 0.8 the loop parameter is read as {@code .each}; in 1.0 it is the variable {@code $each}.
+     * Rewrites the action's argument, event data and condition expressions in place.
+     */
+    private static void rewriteLoopVariable(String stateName, Action action, String each) {
+        LoopVariable.Count count = new LoopVariable.Count();
+        if (action.getFunctionRef() != null && action.getFunctionRef().getArguments() != null) {
+            action.getFunctionRef().setArguments(
+                    LoopVariable.rewrite(action.getFunctionRef().getArguments(), each, count));
+        }
+        if (action.getEventRef() != null && action.getEventRef().getData() != null) {
+            action.getEventRef().setData(LoopVariable.rewrite(action.getEventRef().getData(), each, count));
+        }
+        if (action.getCondition() != null) {
+            action.setCondition(LoopVariable.rewrite(action.getCondition(), each, count));
+        }
+        if (count.value > 0) {
+            String actionName = action.getName() != null ? action.getName()
+                    : action.getFunctionRef() != null && action.getFunctionRef().getRefName() != null
+                            ? action.getFunctionRef().getRefName() : "action";
+            ReportCollector.get().addIssue(Severity.INFO, Category.state_transformation,
+                    "states[" + stateName + "].action(" + actionName + ")",
+                    "forEach loop variable: " + count.value + " reference(s) to '." + each
+                            + "' were rewritten to '$" + each + "' (a 1.0 loop variable is not a field of the data).",
+                    "." + each, "$" + each, null);
+        }
     }
 }
