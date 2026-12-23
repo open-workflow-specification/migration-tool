@@ -120,6 +120,8 @@ mvn -f sdk8-tests/pom.xml test       # requires a Java 21+ JDK
 
 It is a separate Maven project because SDK 8 (Java 21, Jackson 3) cannot share a classpath with the SDK 7 / Jackson 2 libraries the tool itself is built on. If the jar has not been built, the suite skips rather than fails. Workflows that call external services are verified up to "builds a definition" and are not executed, so the suite never makes network calls. SDK 8 requires the target of a `run: workflow` task to be registered, so the suite registers an empty stub for each child workflow; the parent's `run` task is genuinely executed, the child's behaviour is not under test.
 
+Three scenario classes go further and check the *data* a migrated workflow ends with, using only `set` tasks in place of calls and no network: `DataFlowScenarioTest` (action results merged into the state data), `ForEachScenarioTest` (loop variable and action conditions) and `EventScenarioTest` (event and callback states waiting for a CloudEvent that the test publishes in-process through the SDK's in-memory event bus).
+
 `scripts/fetch-examples.py` is a **contributor-only** helper for refreshing those example files from GitHub (requires Python 3 and PyYAML). It is not part of the build, is not shipped in the release binaries, and is not needed to build, test or run the tool.
 
 ---

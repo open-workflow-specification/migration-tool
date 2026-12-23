@@ -72,8 +72,6 @@ final class KnownIssues {
                     "listen-to-any.yaml", VALIDATOR_LISTEN_ANY_EMPTY,
                     "listen-to-any-forever-foreach.yaml", VALIDATOR_LISTEN_ANY_EMPTY,
                     "listen-to-any-until-condition.yaml", VALIDATOR_LISTEN_ANY_EMPTY,
-                    "set-expression.yaml",
-                    "OutputValidator requires `set` to be an object; the spec allows an expression string.",
                     "wait-duration-iso8601.yaml",
                     "OutputValidator requires `wait` to be an object; the spec allows an ISO-8601 string."));
 

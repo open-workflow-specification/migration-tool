@@ -63,14 +63,22 @@ public final class DataFilters {
         }
     }
 
-    public static void reportEvent(String location, EventDataFilter f) {
+    /** @param migrated true for event and callback states, whose event data is merged (see {@link DataFlow}) */
+    public static void reportEvent(String location, EventDataFilter f, boolean migrated) {
         if (f == null) {
             return;
         }
-        warn(location + ".eventDataFilter",
-                fields("data", f.getData(), "toStateData", f.getToStateData(), "useData", f.isUseData() ? null : "false"),
-                "Data filter was not migrated, so the data seen by the workflow may differ from 0.8.",
-                "Use `output.as` on the listen task; `toStateData` has no direct 1.0 equivalent.");
+        String original = fields("data", f.getData(), "toStateData", f.getToStateData(),
+                "useData", f.isUseData() ? null : "false");
+        if (migrated) {
+            info(location + ".eventDataFilter", original,
+                    "Migrated: the event payload is merged into the state data. The filter is applied to the "
+                            + "payload only (0.8 `dataOnly: true`, the default).");
+        } else {
+            warn(location + ".eventDataFilter", original,
+                    "Data filter was not migrated, so the data seen by the workflow may differ from 0.8.",
+                    "Use `output.as` on the listen task; `toStateData` has no direct 1.0 equivalent.");
+        }
     }
 
     private static boolean isBlank(String s) {

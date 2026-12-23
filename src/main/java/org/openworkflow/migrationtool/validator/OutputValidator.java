@@ -216,9 +216,10 @@ public class OutputValidator {
             error(results, path + ".set", "missing_field", "'set' field is absent from set task.");
             return;
         }
-        if (!set.isObject()) {
+        // 1.0 allows a runtime expression string instead of a map of variables
+        if (!set.isObject() && !set.isTextual()) {
             error(results, path + ".set", "wrong_type",
-                    "'set' must be an object containing the variables to assign.");
+                    "'set' must be an object containing the variables to assign, or a runtime expression.");
         }
     }
 

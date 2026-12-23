@@ -8,6 +8,7 @@ import java.util.Map;
 // 0.8
 import io.serverlessworkflow.api.actions.Action;
 import io.serverlessworkflow.api.events.OnEvents;
+import io.serverlessworkflow.api.filters.EventDataFilter;
 import io.serverlessworkflow.api.states.EventState;
 
 // 1.0
@@ -16,46 +17,50 @@ import io.serverlessworkflow.api.types.AnyEventConsumptionStrategy;
 import io.serverlessworkflow.api.types.DoTask;
 import io.serverlessworkflow.api.types.EventFilter;
 import io.serverlessworkflow.api.types.EventProperties;
+import io.serverlessworkflow.api.types.Export;
+import io.serverlessworkflow.api.types.ExportAs;
 import io.serverlessworkflow.api.types.FlowDirective;
 import io.serverlessworkflow.api.types.ListenTask;
 import io.serverlessworkflow.api.types.ListenTaskConfiguration;
 import io.serverlessworkflow.api.types.ListenTo;
-import io.serverlessworkflow.api.types.SubscriptionIterator;
+import io.serverlessworkflow.api.types.Output;
+import io.serverlessworkflow.api.types.OutputAs;
+import io.serverlessworkflow.api.types.Set;
+import io.serverlessworkflow.api.types.SetTask;
 import io.serverlessworkflow.api.types.Task;
 import io.serverlessworkflow.api.types.TaskItem;
 
 public class Event {
     /**
-     * Convert a 0.8 event state to a 1.0 listen task.
+     * Convert a 0.8 event state to a 1.0 {@code do} task that waits for the events and then runs
+     * the actions of the {@code onEvents} entries whose events arrived.
+     *
+     * <pre>
+     * &lt;State&gt;:
+     *   do:
+     *   - &lt;State&gt;Listen:   listen (read: envelope)   output.as = {events: ., state: $input}
+     *                                                 export.as = $output.events   (events kept in $context)
+     *   - &lt;State&gt;Restore:  set "${ .state }"          the state data again
+     *   - &lt;eventRef&gt;:      do, if any received event matches   (one group per onEvents entry)
+     *       - mergeEvents:  set  state data with the matching events merged in (0.8 event data merge)
+     *       - actions...
+     * </pre>
+     *
+     * Verified on SDK 8: a listen task outputs the received events, replacing the data; inside a
+     * listen {@code foreach} the state data is not visible and the loop variable is {@code $item},
+     * not {@code .item}. Waiting in a {@code do} and keeping the events in {@code $context} avoids both.
      *
      * exclusive mapping:
-     *   true  (default) → any:  (first matching event triggers the state)
-     *   false           → all:  (all listed events must arrive)
+     *   true  (default) → any:  the first matching event triggers the state; each group runs only if
+     *                           an event of one of its eventRefs was received
+     *   false           → all:  every listed event must arrive; all groups run
      *
-     * Each OnEvents entry contributes one EventFilter per eventRef it lists.
-     * The CloudEvent type is resolved from the workflow's top-level event definitions;
-     * if no definition is found the eventRef name itself is used as the type.
+     * The CloudEvent type is resolved from the workflow's event definitions; if there is none the
+     * eventRef name itself is used as the type.
      *
-     * Per-event action association:
-     *
-     *   exclusive=true:
-     *     Only one event arrives. The foreach body must run only the actions associated
-     *     with the event that actually arrived.  Each onEvents entry becomes a separate
-     *     DoTask in the foreach.do list, guarded by an `if` expression that tests whether
-     *     the received event's `.type` matches any of the eventRefs in that entry.
-     *     Multiple eventRefs in one entry are OR-ed:
-     *       .item.type == "typeA" or .item.type == "typeB"
-     *     Tasks whose `if` is false are skipped at runtime, so only the matching group
-     *     executes — preserving the 0.8 per-event action association.
-     *
-     *   exclusive=false:
-     *     All events must arrive before actions run.  Because the runtime delivers all
-     *     events together, all actions from all onEvents entries should run.  Actions are
-     *     still grouped per onEvents entry (each entry becomes its own DoTask), which is
-     *     correct and preserves the 0.8 grouping; no if-guard is needed.
-     *
-     *   If an onEvents entry has no actions, no DoTask is emitted for it.
-     *   If no onEvents entry has any actions, foreach is omitted entirely.
+     * 0.8 merges each consumed event's payload into the state data; {@code eventDataFilter.data} picks
+     * part of the payload, {@code toStateData} the target, {@code useData: false} skips it. The filter
+     * is applied to the payload only (0.8's default {@code dataOnly: true}).
      */
     public static TaskItem handleEvent(
             String name,
@@ -72,8 +77,7 @@ public class Event {
             String namespace) {
 
         List<EventFilter> filters = new ArrayList<>();
-        // Each onEvents entry → one DoTask in the foreach body (if it has actions)
-        List<TaskItem> foreachGroups = new ArrayList<>();
+        List<TaskItem> groups = new ArrayList<>();
         boolean exclusive = state.isExclusive();
 
         if (state.getOnEvents() != null) {
@@ -91,77 +95,62 @@ public class Event {
                     filters.add(new EventFilter().withWith(new EventProperties().withType(cloudEventType)));
                 }
 
-                if (actions.isEmpty()) {
-                    continue; // no actions for this entry; skip DoTask generation
+                EventDataFilter dataFilter = onEvent.getEventDataFilter();
+                boolean mergesData = !cloudEventTypes.isEmpty() && DataFlow.mergesEventData(dataFilter);
+                if (actions.isEmpty() && !mergesData) {
+                    continue; // nothing to run or merge for this entry
                 }
 
-                // Build the action task items for this onEvents entry
-                List<TaskItem> actionItems = new ArrayList<>();
+                List<TaskItem> groupItems = new ArrayList<>();
+                if (mergesData) {
+                    groupItems.add(setTask("mergeEvents", DataFlow.eventMergeExpression(cloudEventTypes, dataFilter)));
+                }
                 for (Action action : actions) {
-                    actionItems.add(util.convertAction(action, namespace, eventTypeByName));
+                    groupItems.add(util.convertAction(action, namespace, eventTypeByName, true));
                 }
 
-                // Determine the key name for this group from the first eventRef (or a fallback)
                 String groupName = eventRefs.isEmpty() ? "onEvent" : util.toIdentifier(eventRefs.get(0));
-
-                DoTask groupTask = new DoTask().withDo(actionItems);
-
+                DoTask groupTask = new DoTask().withDo(groupItems);
                 if (exclusive && !cloudEventTypes.isEmpty()) {
-                    // Guard: only execute this group when the received event matches one of
-                    // the eventRefs in this onEvents entry.
-                    groupTask.withIf(buildTypeGuard(cloudEventTypes));
+                    // run this group only when an event of one of its eventRefs was received
+                    groupTask.withIf(DataFlow.receivedGuard(cloudEventTypes));
                 }
-                // exclusive=false: no guard needed — all events have arrived, all actions run
-
-                foreachGroups.add(new TaskItem(groupName, new Task().withDoTask(groupTask)));
+                // exclusive=false: all events have arrived, so every group runs
+                groups.add(new TaskItem(groupName, new Task().withDoTask(groupTask)));
             }
         }
 
-        // Build the listen directive
-        ListenTo listenTo;
-        if (exclusive) {
-            listenTo = new ListenTo()
-                    .withAnyEventConsumptionStrategy(new AnyEventConsumptionStrategy().withAny(filters));
-        } else {
-            listenTo = new ListenTo()
-                    .withAllEventConsumptionStrategy(new AllEventConsumptionStrategy().withAll(filters));
-        }
+        ListenTo listenTo = exclusive
+                ? new ListenTo().withAnyEventConsumptionStrategy(new AnyEventConsumptionStrategy().withAny(filters))
+                : new ListenTo().withAllEventConsumptionStrategy(new AllEventConsumptionStrategy().withAll(filters));
 
         ListenTask listenTask = new ListenTask()
-                .withListen(new ListenTaskConfiguration().withTo(listenTo));
+                .withListen(new ListenTaskConfiguration()
+                        .withTo(listenTo)
+                        .withRead(ListenTaskConfiguration.ListenAndReadAs.ENVELOPE));
+        // a listen task outputs the received events; carry the state data across the wait too
+        listenTask.setOutput(new Output().withAs(new OutputAs().withString("${ {events: ., state: $input} }")));
+        listenTask.setExport(new Export().withAs(new ExportAs().withString("${ $output.events }")));
 
-        // Attach foreach only when there are action groups to dispatch
-        if (!foreachGroups.isEmpty()) {
-            listenTask.withForeach(new SubscriptionIterator()
-                    .withItem("item")
-                    .withDo(foreachGroups));
+        List<TaskItem> steps = new ArrayList<>();
+        steps.add(new TaskItem(name + "Listen", new Task().withListenTask(listenTask)));
+        steps.add(setTask(name + "Restore", "${ .state }"));
+        steps.addAll(groups);
+
+        DoTask stateTask = new DoTask().withDo(steps);
+        if (state.getStateDataFilter() != null) {
+            DataFlow.applyStateFilter(stateTask, state.getStateDataFilter().getInput(),
+                    state.getStateDataFilter().getOutput());
         }
-
         FlowDirective then = util.resolveThen(name, state);
         if (then != null) {
-            listenTask.withThen(then);
+            stateTask.withThen(then);
         }
-
-        return new TaskItem(name, new Task().withListenTask(listenTask));
+        return new TaskItem(name, new Task().withDoTask(stateTask));
     }
 
-    /**
-     * Build a jq boolean expression that is true when the received CloudEvent's type
-     * matches any of the given type strings.
-     *
-     * Single type:  .item.type == "com.example.typeA"
-     * Multiple:     (.item.type == "com.example.typeA" or .item.type == "com.example.typeB")
-     */
-    private static String buildTypeGuard(List<String> cloudEventTypes) {
-        if (cloudEventTypes.size() == 1) {
-            return ".item.type == \"" + cloudEventTypes.get(0) + "\"";
-        }
-        StringBuilder sb = new StringBuilder("(");
-        for (int i = 0; i < cloudEventTypes.size(); i++) {
-            if (i > 0) sb.append(" or ");
-            sb.append(".item.type == \"").append(cloudEventTypes.get(i)).append("\"");
-        }
-        sb.append(")");
-        return sb.toString();
+    /** A {@code set} task whose value is a runtime expression (1.0 allows a string instead of a map). */
+    private static TaskItem setTask(String name, String expression) {
+        return new TaskItem(name, new Task().withSetTask(new SetTask().withSet(new Set().withString(expression))));
     }
 }

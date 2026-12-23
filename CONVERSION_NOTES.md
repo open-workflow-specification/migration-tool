@@ -306,7 +306,7 @@ Actions with `subFlowRef` or `eventRef` are converted as described under "Action
 
 ---
 
-### `event` → `listen`
+### `event` → `do [ listen + set + groups ]`
 
 The `exclusive` flag maps to the consumption strategy:
 
@@ -317,32 +317,50 @@ The `exclusive` flag maps to the consumption strategy:
 
 Each `eventRef` in `onEvents` is resolved against the workflow's top-level `events` definitions to obtain the CloudEvent `type` string. If no definition is found, the `eventRef` name is used as-is.
 
-If any `onEvents` entry has `actions`, a `foreach` iterator is attached to the `listen` task. All actions across all `onEvents` entries are flattened into a single `do` list. The iteration variable is `"item"` (the received CloudEvent).
+**Structure.** The state becomes a `do` task:
+
+1. `<State>Listen` — a `listen` task with `read: envelope`, `output.as: ${ {events: ., state: $input} }` and `export.as: ${ $output.events }`. The received CloudEvents are kept in `$context`, and the state data is carried across the wait.
+2. `<State>Restore` — `set: ${ .state }` puts the state data back as the current data.
+3. One group per `onEvents` entry that has `actions` or a merging `eventDataFilter`. A group is a `do` with an `if` of `${ any($context[]; .type == "<type>") }` (several `eventRefs` are OR-ed), so only the group of an event that actually arrived runs. With `exclusive: false` every group runs, so no `if` is emitted. A group starts with a `mergeEvents` `set` task (see below), then the converted actions (merged into the state data like in an operation state).
+
+**Why not a `foreach`.** An earlier version used `listen.foreach` with `item: item` and guarded on `.item.type`. Running that on SDK 8 showed three problems: `.item` is `null` (the loop variable is `$item`, a jq variable), so the guard never matched and **no action ever ran**; the state data is not visible inside the `foreach`; and the `foreach`'s result replaced the state data. The structure above avoids all three.
+
+**Event data (0.8 `eventDataFilter`).** 0.8 merges the payload of each consumed event into the state data: `data` selects part of the payload, `toStateData` the target element (top level by default), `useData: false` skips it. The `mergeEvents` task does this with the same merge function as for action results, for the events of that group's types. The filter is applied to the **payload only**, which is 0.8's default (`dataOnly: true`); an event definition with `dataOnly: false`, where the filter would also see the CloudEvent attributes, is not handled.
+
+`stateDataFilter` `input`/`output` become `input.from`/`output.as` on the state's `do` task.
 
 ```yaml
 # 0.8
 name: WaitForApproval
 type: event
-exclusive: true
 onEvents:
   - eventRefs: [approvalEvent]
+    eventDataFilter: { data: "${ .v }", toStateData: "${ .approval }" }
     actions:
       - functionRef: { refName: logApproval }
 
-# 1.0
+# 1.0 (merge function shortened to m)
 WaitForApproval:
-  listen:
-    to:
-      any:
-        - with:
-            type: com.example.approval.received
-  foreach:
-    item: item
-    do:
-      - logApproval:
-          call: logApproval
-          with: {}
+  do:
+    - WaitForApprovalListen:
+        listen:
+          to: { any: [ { with: { type: com.example.approval.received } } ] }
+          read: envelope
+        output: { as: "${ {events: ., state: $input} }" }
+        export: { as: "${ $output.events }" }
+    - WaitForApprovalRestore:
+        set: "${ .state }"
+    - approvalevent:
+        if: "${ any($context[]; .type == \"com.example.approval.received\") }"
+        do:
+          - mergeEvents:
+              set: "${ def m(..); reduce ($context[] | select(.type == \"com.example.approval.received\")) as $e (.; ($e.data | (.v)) as $r | if $r == null then . else (.approval) |= m(.; $r) end) }"
+          - logApproval:
+              call: logApproval
+              output: { as: "${ def m(..); m($input; (.)) }" }
 ```
+
+**Verification.** `EventScenarioTest` (SDK 8 suite) migrates event states, publishes CloudEvents in-process through the SDK's in-memory event bus, and checks the data the workflow ends with: earlier data kept, only the matching group runs, payloads merged (also with `exclusive: false`), `useData: false` respected, `stateDataFilter.output` applied. Removing the restore step, the `if` guard or the `useData` handling each makes tests fail.
 
 ---
 
@@ -385,11 +403,13 @@ A callback state is expanded into a three-step composite `do` task. A `high`-pri
 
 **Steps:**
 
-1. **call** (optional) — the outgoing `action` becomes a `call` task. Omitted if the state has no `action`.
-2. **listen** — waits for the CloudEvent named by `eventRef`. The event `type` is resolved from the workflow's top-level `events` definitions; the `eventRef` name is used as-is if no definition is found.
-3. **switch** — routes on the received event's `type` field:
-   - Named case `callbackReceived`: `when: ${ .type == "<cloudEventType>" }` → transition target.
-   - Default case: `then: end` (fallback for unexpected outcomes).
+1. **call** (optional) — the outgoing `action` becomes a `call` task whose result is merged into the state data (see Data Flow).
+2. **listen** — waits for the CloudEvent named by `eventRef`. The event `type` is resolved from the workflow's top-level `events` definitions; the `eventRef` name is used as-is if no definition is found. The task has `read: envelope` and an `output.as` that merges the event payload into the state data (`eventDataFilter`: `data`, `toStateData`, `useData`, applied to the payload only), so the data is not replaced by the received event.
+3. **switch** — `callbackReceived` (`when: ${ true }`) → transition target; default → `end`. The listen filter already guarantees the event type, so the condition is always true.
+
+An earlier version routed on `${ .type == "<type>" }`. On SDK 8 the data after a `listen` is an array of events, so that expression raised an expression error and **every callback state faulted at runtime**.
+
+`stateDataFilter` `input`/`output` become `input.from`/`output.as` on the state's `do` task.
 
 **Transition target resolution:**
 
@@ -412,33 +432,35 @@ action:
 eventRef: VitalsReceived
 transition: ProcessVitals
 
-# 1.0
+# 1.0 (merge function shortened to m)
 RequestVitals:
   do:
     - sendVitalsRequest:
         call: sendVitalsRequest
         with:
           patientId: "${ .patientId }"
+        output: { as: "${ def m(..); m($input; (.)) }" }
     - RequestVitalsListen:
         listen:
-          to:
-            any:
-              - with:
-                  type: com.hospital.vitals.received
+          to: { any: [ { with: { type: com.hospital.vitals.received } } ] }
+          read: envelope
+        output: { as: "${ def m(..); . as $events | reduce $events[] as $e ($input; m(.; ($e.data | (.))) ) }" }
     - RequestVitalsRoute:
         switch:
           - callbackReceived:
-              when: "${ .type == \"com.hospital.vitals.received\" }"
+              when: "${ true }"
               then: ProcessVitals
           - default:
               then: end
 ```
 
+**Verification.** `EventScenarioTest` runs callback states on SDK 8 with a locally published event: earlier data kept, action run, payload merged, `useData: false` respected, and an event of another type does not complete the callback.
+
 ---
 
 ## Action Conversion (`util.convertAction`)
 
-Used by `operation`, `forEach`, `event` (foreach body), `parallel`, and `callback`. A `functionRef` action becomes a `call` task:
+Used by `operation`, `forEach`, `event`, `parallel`, and `callback`. A `functionRef` action becomes a `call` task:
 
 ```yaml
 # action with functionRef
@@ -511,10 +533,13 @@ If nothing can be migrated, no `use` block is written. Calls to a function that 
 
 Every non-empty filter produces exactly one report entry: INFO when migrated, WARNING when not. An empty filter (`{}`) is not reported.
 
+**Event and callback states** merge both their action results and the consumed event payload (`eventDataFilter`) into the state data; see their sections.
+
 **Not migrated yet** (WARNING; the result replaces the data, as before):
-- `parallel` operation states, `forEach`, `event`, `callback`, `switch` and `parallel` states: actions there are not merged, and a warning says so even when there is no filter.
-- `eventDataFilter` (`data`, `toStateData`, `useData`), and `stateDataFilter` on non-sequential-operation states.
-- Event payloads are not merged into the state data.
+- `parallel` operation states, `forEach` and `parallel` states: actions there are not merged, and a warning says so even when there is no filter.
+- `stateDataFilter` on `parallel` operation, `forEach`, `parallel` and `switch` states.
+- `eventDataFilter` on a `switch` state's `eventConditions` (the event-based switch is not data-merged).
+- An event definition with `dataOnly: false`.
 - `subFlowRef` and `eventRef` actions are not merged (they do not produce a call result).
 
 **Verification.** `DataFlowScenarioTest` (SDK 8 suite) runs the expression the CLI generated for a one-action workflow on SDK 8's jq against data chosen by the test, including the 0.8 specification's own merge example, and was shown to fail when array concatenation, `toStateData` or `useResults` handling is broken. It stands a `set` task in for the call result, so it tests the generated expression and the filter mapping, not the HTTP call.

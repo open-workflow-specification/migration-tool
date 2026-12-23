@@ -1,12 +1,14 @@
 package org.openworkflow.migrationtool.transformer;
 
 import io.serverlessworkflow.api.filters.ActionDataFilter;
+import io.serverlessworkflow.api.filters.EventDataFilter;
 import io.serverlessworkflow.api.types.Input;
 import io.serverlessworkflow.api.types.InputFrom;
 import io.serverlessworkflow.api.types.Output;
 import io.serverlessworkflow.api.types.OutputAs;
 import io.serverlessworkflow.api.types.TaskBase;
 import io.serverlessworkflow.api.types.TaskItem;
+import java.util.List;
 
 /**
  * Reproduces 0.8's "accumulating state data" on 1.0.
@@ -84,5 +86,64 @@ public final class DataFlow {
         if (present(output)) {
             task.setOutput(new Output().withAs(new OutputAs().withString(wrap(output))));
         }
+    }
+
+    // ---- event data -------------------------------------------------------------------------
+    //
+    // In 0.8 the payload of a consumed event is merged into the state data (eventDataFilter picks
+    // the part with `data` and the target with `toStateData`; `useData: false` skips it). In 1.0 a
+    // listen task outputs the received events instead, so the state data is carried across the
+    // wait in `output.as` and the events are kept in `$context` (see Event). The filter is applied
+    // to the payload only, which is the 0.8 default (`dataOnly: true`).
+
+    /** A jq string literal. */
+    static String jqString(String s) {
+        return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    /** jq test, with a CloudEvent as {@code .}, true when its type is one of {@code types}. */
+    static String typeTest(List<String> types) {
+        return types.stream().map(t -> ".type == " + jqString(t)).collect(java.util.stream.Collectors.joining(" or "));
+    }
+
+    /** True when some received event in {@code $context} has one of the given types. */
+    static String receivedGuard(List<String> types) {
+        return "${ any($context[]; " + typeTest(types) + ") }";
+    }
+
+    /** True when 0.8 merges the event payload into the state data ({@code useData}, default true). */
+    static boolean mergesEventData(EventDataFilter f) {
+        return f == null || f.isUseData();
+    }
+
+    /** jq update that merges the event {@code $e} into the accumulator {@code .}. */
+    private static String mergeOneEvent(EventDataFilter f) {
+        String data = f != null && present(f.getData()) ? unwrap(f.getData()) : ".";
+        String target = f != null && present(f.getToStateData()) ? unwrap(f.getToStateData()) : null;
+        if (target == null) {
+            return "m(.; ($e.data | (" + data + ")))";
+        }
+        return "($e.data | (" + data + ")) as $r | if $r == null then . else (" + target
+                + ") |= m(.; $r) end";
+    }
+
+    /**
+     * Expression for the state data (as {@code .}) with the received events of the given types
+     * (in {@code $context}) merged in. Only call when {@link #mergesEventData} is true.
+     */
+    static String eventMergeExpression(List<String> types, EventDataFilter f) {
+        return "${ " + MERGE_DEF + "reduce ($context[] | select(" + typeTest(types) + ")) as $e (.; "
+                + mergeOneEvent(f) + ") }";
+    }
+
+    /**
+     * {@code output.as} for a listen task whose input is the state data ({@code $input}) and whose
+     * output would be the received events ({@code .}): the state data with the events merged in.
+     */
+    static String listenMergeExpression(EventDataFilter f) {
+        if (!mergesEventData(f)) {
+            return "${ $input }";
+        }
+        return "${ " + MERGE_DEF + ". as $events | reduce $events[] as $e ($input; " + mergeOneEvent(f) + ") }";
     }
 }

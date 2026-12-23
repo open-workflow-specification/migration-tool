@@ -576,4 +576,170 @@ class ConversionRegressionTest {
         assertTrue(r.report().issues.stream().anyMatch(
                 i -> i.sourceLocation.endsWith("batchSize") && "WARNING".equals(i.severity)));
     }
+
+    // ---- event and callback states ---------------------------------------------------------------
+
+    private static Path writeEventWorkflow(Path dir, String waitingState) throws IOException {
+        Path in = dir.resolve("ev.yaml");
+        Files.writeString(in, """
+                id: ev
+                version: '1.0'
+                specVersion: '0.8'
+                name: Ev
+                start: Wait
+                events:
+                - name: EvA
+                  type: t.a
+                  source: s
+                - name: EvB
+                  type: t.b
+                  source: s
+                functions:
+                - name: Fa
+                  operation: http://api.example.org/a.json#a
+                states:
+                """ + waitingState.indent(0));
+        return in;
+    }
+
+    private static final String TWO_ENTRY_EVENT_STATE = """
+            - name: Wait
+              type: event
+              onEvents:
+              - eventRefs: [EvA]
+                eventDataFilter: { data: "${ .v }", toStateData: "${ .fromA }" }
+                actions:
+                - functionRef: Fa
+              - eventRefs: [EvB]
+                actions:
+                - functionRef: Fa
+              end: true
+            """;
+
+    @Test
+    void eventStateWaitsInADoThatKeepsTheStateDataAndEvents(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeEventWorkflow(dir, TWO_ENTRY_EVENT_STATE), "default");
+
+        JsonNode steps = r.tree().path("do").get(0).path("Wait").path("do");
+        JsonNode listen = steps.get(0).path("WaitListen");
+        assertEquals("envelope", listen.path("listen").path("read").asText());
+        assertEquals("${ {events: ., state: $input} }", listen.path("output").path("as").asText());
+        assertEquals("${ $output.events }", listen.path("export").path("as").asText());
+        assertEquals("${ .state }", steps.get(1).path("WaitRestore").path("set").asText());
+        assertEquals(0, r.validationErrors(), r.yaml());
+        assertEquals(0, r.reportErrors());
+    }
+
+    @Test
+    void eventGroupsAreGuardedByTheReceivedEventTypeNotByTheLoopItem(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeEventWorkflow(dir, TWO_ENTRY_EVENT_STATE), "default");
+
+        JsonNode steps = r.tree().path("do").get(0).path("Wait").path("do");
+        assertEquals("${ any($context[]; .type == \"t.a\") }", steps.get(2).path("eva").path("if").asText());
+        assertEquals("${ any($context[]; .type == \"t.b\") }", steps.get(3).path("evb").path("if").asText());
+        // verified on SDK 8: `.item` is null inside a listen foreach, so a guard on it never matched
+        assertFalse(r.yaml().contains(".item"), r.yaml());
+        assertFalse(r.yaml().contains("foreach"), r.yaml());
+    }
+
+    @Test
+    void eventDataFilterBecomesAMergeStepAndIsReportedAsMigrated(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeEventWorkflow(dir, TWO_ENTRY_EVENT_STATE), "default");
+
+        JsonNode group = r.tree().path("do").get(0).path("Wait").path("do").get(2).path("eva").path("do");
+        String merge = group.get(0).path("mergeEvents").path("set").asText();
+        assertTrue(merge.contains("$context[]") && merge.contains("(.fromA)"), merge);
+        assertTrue(r.report().issues.stream().anyMatch(i -> i.sourceLocation.endsWith(".eventDataFilter")
+                && "INFO".equals(i.severity) && i.original.contains("toStateData")));
+        assertTrue(r.report().issues.stream().noneMatch(i -> i.sourceLocation.endsWith(".eventDataFilter")
+                && "WARNING".equals(i.severity)));
+    }
+
+    @Test
+    void useDataFalseSkipsTheMergeStep(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeEventWorkflow(dir, """
+                - name: Wait
+                  type: event
+                  onEvents:
+                  - eventRefs: [EvA]
+                    eventDataFilter: { useData: false }
+                    actions:
+                    - functionRef: Fa
+                  end: true
+                """), "default");
+
+        JsonNode group = r.tree().path("do").get(0).path("Wait").path("do").get(2).path("eva").path("do");
+        assertEquals(1, group.size(), r.yaml());
+        assertEquals("Fa", group.get(0).fieldNames().next());
+    }
+
+    @Test
+    void exclusiveFalseGroupsAreNotGuarded(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeEventWorkflow(dir, """
+                - name: Wait
+                  type: event
+                  exclusive: false
+                  onEvents:
+                  - eventRefs: [EvA, EvB]
+                    actions:
+                    - functionRef: Fa
+                  end: true
+                """), "default");
+
+        JsonNode group = r.tree().path("do").get(0).path("Wait").path("do").get(2).path("eva");
+        assertTrue(group.path("if").isMissingNode(), r.yaml());
+        assertEquals(2, r.tree().path("do").get(0).path("Wait").path("do").get(0).path("WaitListen")
+                .path("listen").path("to").path("all").size());
+    }
+
+    @Test
+    void callbackRouteNoLongerReadsATypeFieldThatTheStateDataDoesNotHave(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeEventWorkflow(dir, """
+                - name: Wait
+                  type: callback
+                  action: { functionRef: Fa }
+                  eventRef: EvA
+                  eventDataFilter: { data: "${ .v }", toStateData: "${ .answer }" }
+                  end: true
+                """), "default");
+
+        JsonNode steps = r.tree().path("do").get(0).path("Wait").path("do");
+        // verified on SDK 8: after a listen the data is an array, so `.type == ...` raised an expression error
+        assertFalse(r.yaml().contains(".type =="), r.yaml());
+        assertEquals("${ true }", steps.get(2).path("WaitRoute").path("switch").get(0)
+                .path("callbackReceived").path("when").asText());
+        String merge = steps.get(1).path("WaitListen").path("output").path("as").asText();
+        assertTrue(merge.contains("reduce $events[] as $e ($input;") && merge.contains("(.answer)"), merge);
+        assertEquals(0, r.validationErrors(), r.yaml());
+    }
+
+    @Test
+    void callbackActionResultIsMergedIntoTheStateData(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeEventWorkflow(dir, """
+                - name: Wait
+                  type: callback
+                  action: { functionRef: Fa }
+                  eventRef: EvA
+                  end: true
+                """), "default");
+
+        String as = r.tree().path("do").get(0).path("Wait").path("do").get(0).path("Fa").path("output").path("as").asText();
+        assertTrue(as.contains("m($input;"), as);
+    }
+
+    @Test
+    void stateDataFilterIsMigratedOnEventAndCallbackStates(@TempDir Path dir) throws IOException {
+        ExampleMigrator.Result r = ExampleMigrator.migrate(writeEventWorkflow(dir, """
+                - name: Wait
+                  type: event
+                  onEvents:
+                  - eventRefs: [EvA]
+                  stateDataFilter: { output: "${ .x }" }
+                  end: true
+                """), "default");
+
+        assertEquals("${ .x }", r.tree().path("do").get(0).path("Wait").path("output").path("as").asText());
+        assertTrue(r.report().issues.stream().anyMatch(i -> "states[Wait].stateDataFilter".equals(i.sourceLocation)
+                && "INFO".equals(i.severity)));
+    }
 }

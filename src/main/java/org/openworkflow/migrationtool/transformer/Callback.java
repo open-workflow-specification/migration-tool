@@ -23,6 +23,8 @@ import io.serverlessworkflow.api.types.FlowDirective;
 import io.serverlessworkflow.api.types.ListenTask;
 import io.serverlessworkflow.api.types.ListenTaskConfiguration;
 import io.serverlessworkflow.api.types.ListenTo;
+import io.serverlessworkflow.api.types.Output;
+import io.serverlessworkflow.api.types.OutputAs;
 import io.serverlessworkflow.api.types.SwitchCase;
 import io.serverlessworkflow.api.types.SwitchItem;
 import io.serverlessworkflow.api.types.SwitchTask;
@@ -33,10 +35,26 @@ public class Callback {
     private static final Logger log = LoggerFactory.getLogger(Callback.class);
 
     /**
-     * Convert a 0.8 callback state to a 1.0 do task
+     * Convert a 0.8 callback state to a 1.0 {@code do} task: run the action, wait for the callback
+     * event, then go to the next state.
      *
-     * The eventRef is resolved against the workflow's top-level event definitions to obtain
-     * the CloudEvent type string. If no definition is found, the eventRef name is used as-is.
+     * <pre>
+     * &lt;State&gt;:
+     *   do:
+     *   - action                   call; its result is merged into the state data
+     *   - &lt;State&gt;Listen:           listen (read: envelope)   output.as = state data with the event payload merged in
+     *   - &lt;State&gt;Route:            switch                 callbackReceived → next state, default → end
+     * </pre>
+     *
+     * The eventRef is resolved against the workflow's event definitions to get the CloudEvent type;
+     * without a definition the eventRef name is used as the type.
+     *
+     * Verified on SDK 8: a listen task outputs the received events (an array), replacing the data, so
+     * the state data is carried across the wait in {@code output.as}. 0.8 merges the event payload
+     * into the state data ({@code eventDataFilter}: {@code data}, {@code toStateData}, {@code useData});
+     * the listen task's {@code output.as} does that. Because the switch then sees the state data
+     * rather than the CloudEvent, the type is already guaranteed by the listen filter and the switch
+     * only routes.
      *
      * Transition target resolution:
      *   - If the state has a transition, then → the named next state.
@@ -68,7 +86,7 @@ public class Callback {
         // ----------------------------------------------------------------
         Action action = state.getAction();
         if (action != null) {
-            steps.add(util.convertAction(action, namespace, eventTypeByName));
+            steps.add(util.convertAction(action, namespace, eventTypeByName, true));
         }
 
         // ----------------------------------------------------------------
@@ -85,19 +103,24 @@ public class Callback {
                         new AnyEventConsumptionStrategy()
                                 .withAny(Collections.singletonList(filter)));
 
+        // read: envelope, so each received event is a full CloudEvent; output.as turns them into the state data
         ListenTask listenTask = new ListenTask()
-                .withListen(new ListenTaskConfiguration().withTo(listenTo));
+                .withListen(new ListenTaskConfiguration()
+                        .withTo(listenTo)
+                        .withRead(ListenTaskConfiguration.ListenAndReadAs.ENVELOPE));
+        listenTask.setOutput(new Output().withAs(new OutputAs().withString(
+                DataFlow.listenMergeExpression(state.getEventDataFilter()))));
 
         steps.add(new TaskItem(name + "Listen", new Task().withListenTask(listenTask)));
 
         // ----------------------------------------------------------------
-        // Step 3 — conditional flow after the event
+        // Step 3 — flow after the event
         // ----------------------------------------------------------------
         String transitionTarget = resolveTransition(name, state);
 
-        // Named case: when the expected callback event type is confirmed, go to the transition target
+        // The listen filter already guarantees the event type, so the case always matches.
         SwitchCase callbackCase = new SwitchCase()
-                 .withWhen("${ .type == \"" + cloudEventType + "\" }")
+                .withWhen("${ true }")
                 .withThen(new FlowDirective().withString(transitionTarget));
 
         // Default case: fallback — end the workflow segment (should not be reached in normal flow)
@@ -115,6 +138,10 @@ public class Callback {
         // Wrap all steps in a do task keyed by the state name
         // ----------------------------------------------------------------
         DoTask doTask = new DoTask().withDo(steps);
+        if (state.getStateDataFilter() != null) {
+            DataFlow.applyStateFilter(doTask, state.getStateDataFilter().getInput(),
+                    state.getStateDataFilter().getOutput());
+        }
         return new TaskItem(name, new Task().withDoTask(doTask));
     }
 
